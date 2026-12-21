@@ -6092,7 +6092,8 @@ namespace
     template <typename Queue, typename PendingMap>
     uint64_t ComputeKeyframeHoldUntilMs(const Queue& queue, uint32_t lastFedFrameId,
                                         const PendingMap& pending, uint64_t nowMs, uint64_t rttMs,
-                                        uint32_t incomingKeyframeId)
+                                        uint32_t incomingKeyframeId, uint32_t resendFrameId,
+                                        uint64_t resendHoldUntilMs)
     {
         // LastFedFrameId lags the receive queue under jitter/backlog. Skip the
         // already-queued contiguous frames to find the frame that actually
@@ -6101,13 +6102,17 @@ namespace
         const uint32_t missingFrameId = FindMissingFrameId(queue, lastFedFrameId);
         if (missingFrameId >= incomingKeyframeId) return 0;
 
+        uint64_t holdUntilMs = 0;
+        if (missingFrameId == resendFrameId && resendHoldUntilMs > nowMs)
+        {
+            holdUntilMs = resendHoldUntilMs;
+        }
         auto pit = pending.find(missingFrameId);
         if (pit == pending.end() || pit->second.totalChunks < 2 ||
             pit->second.receivedCount >= pit->second.totalChunks)
         {
-            return 0;
+            return holdUntilMs;
         }
-        uint64_t holdUntilMs = 0;
         for (; pit != pending.end() && pit->first < incomingKeyframeId; ++pit)
         {
             const auto& pf = pit->second;
@@ -6270,7 +6275,9 @@ namespace
         uint64_t lastFrameResendCheckMs = lastKeyNackCheckMs;
         uint64_t lastFrameResendSentMs = 0;
         uint64_t frameResendFirstMs = 0;
+        uint64_t resendHoldUntilMs = 0;
         uint32_t resendFrameId = 0;
+        uint32_t rejectedResendFrameId = 0;
         uint64_t lastStaleKeyLogMs = 0;
         uint64_t lastPingMs = 0;
         uint64_t lastMuxAudioPingMs = 0;
@@ -6359,19 +6366,22 @@ namespace
                     missingFrameId = MissingFrameResendId(
                         ctx->frameQueue, ctx->decodeGate.LastFedFrameId(), pending, maxSeenFrameId);
                 }
+                if (missingFrameId == rejectedResendFrameId) missingFrameId = 0;
                 if (missingFrameId == 0)
                 {
                     resendFrameId = 0;
+                    resendHoldUntilMs = 0;
                 }
                 else
                 {
+                    constexpr uint64_t kMaxFrameResendWindowMs = 5500;
                     if (missingFrameId != resendFrameId)
                     {
                         resendFrameId = missingFrameId;
                         frameResendFirstMs = nowMs;
+                        resendHoldUntilMs = nowMs + kMaxFrameResendWindowMs;
                         lastFrameResendSentMs = 0;
                     }
-                    constexpr uint64_t kMaxFrameResendWindowMs = 5500;
                     if (nowMs >= frameResendFirstMs + 60ULL &&
                         nowMs - frameResendFirstMs <= kMaxFrameResendWindowMs &&
                         (lastFrameResendSentMs == 0 ||
@@ -6379,6 +6389,11 @@ namespace
                     {
                         lastFrameResendSentMs = nowMs;
                         SendFrameResendRequest(ctx->transport, missingFrameId);
+                        ctx->activeKeyNackUntilMs.store(
+                            nowMs + std::clamp<uint64_t>(
+                                        static_cast<uint64_t>(ctx->transport->GetLastRttMs()) + 220ULL,
+                                        260ULL, 650ULL),
+                            std::memory_order_relaxed);
                     }
                 }
             }
@@ -6451,6 +6466,18 @@ namespace
                 ctx->lastRecvAnyPktMs.store(nowMs, std::memory_order_relaxed);
                 ctx->bytesRecvWindow.fetch_add(plain.size());
                 auto type = static_cast<proto::AppPacketType>(plain[0]);
+                if (type == proto::AppPacketType::VideoFrameResendReject &&
+                    plain.size() >= sizeof(proto::VideoFrameResendPayload))
+                {
+                    const auto* reject = reinterpret_cast<const proto::VideoFrameResendPayload*>(plain.data());
+                    rejectedResendFrameId = reject->frameId;
+                    if (resendFrameId == reject->frameId)
+                    {
+                        resendFrameId = 0;
+                        resendHoldUntilMs = 0;
+                    }
+                    continue;
+                }
 
                 const bool isVideoData =
                     (type == proto::AppPacketType::VideoChunk && plain.size() > sizeof(proto::VideoChunkHeader));
@@ -6510,7 +6537,8 @@ namespace
                             const uint64_t keyframeHoldUntilMs = frame.isKeyFrame
                                 ? ComputeKeyframeHoldUntilMs(
                                       ctx->frameQueue, ctx->decodeGate.LastFedFrameId(), pending, nowMs,
-                                      ctx->transport->GetLastRttMs(), frame.frameId)
+                                      ctx->transport->GetLastRttMs(), frame.frameId, resendFrameId,
+                                      resendHoldUntilMs)
                                 : 0;
                             queueDropped = ctx->decodeGate.Enqueue(
                                 ctx->frameQueue, std::move(frame), nowMs, keyframeHoldUntilMs);
@@ -9645,7 +9673,9 @@ OSMIUM_API int32_t Osmium_RunClientSession(
         uint64_t lastFrameResendCheckMs = lastKeyNackCheckMs;
         uint64_t lastFrameResendSentMs = 0;
         uint64_t frameResendFirstMs = 0;
+        uint64_t resendHoldUntilMs = 0;
         uint32_t resendFrameId = 0;
+        uint32_t rejectedResendFrameId = 0;
         uint64_t lastAudioFeedbackMs = 0;
         uint64_t lastPingMs = 0;
         std::vector<uint8_t> plain;
@@ -9699,19 +9729,22 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                     missingFrameId = MissingFrameResendId(
                         frameQueue, decodeGate.LastFedFrameId(), pending, maxSeenFrameId);
                 }
+                if (missingFrameId == rejectedResendFrameId) missingFrameId = 0;
                 if (missingFrameId == 0)
                 {
                     resendFrameId = 0;
+                    resendHoldUntilMs = 0;
                 }
                 else
                 {
+                    constexpr uint64_t kMaxFrameResendWindowMs = 5500;
                     if (missingFrameId != resendFrameId)
                     {
                         resendFrameId = missingFrameId;
                         frameResendFirstMs = nowMs;
+                        resendHoldUntilMs = nowMs + kMaxFrameResendWindowMs;
                         lastFrameResendSentMs = 0;
                     }
-                    constexpr uint64_t kMaxFrameResendWindowMs = 5500;
                     if (nowMs >= frameResendFirstMs + 60ULL &&
                         nowMs - frameResendFirstMs <= kMaxFrameResendWindowMs &&
                         (lastFrameResendSentMs == 0 ||
@@ -9754,6 +9787,18 @@ OSMIUM_API int32_t Osmium_RunClientSession(
 
             bytesRecvWindow.fetch_add(plain.size());
             auto type = static_cast<proto::AppPacketType>(plain[0]);
+            if (type == proto::AppPacketType::VideoFrameResendReject &&
+                plain.size() >= sizeof(proto::VideoFrameResendPayload))
+            {
+                const auto* reject = reinterpret_cast<const proto::VideoFrameResendPayload*>(plain.data());
+                rejectedResendFrameId = reject->frameId;
+                if (resendFrameId == reject->frameId)
+                {
+                    resendFrameId = 0;
+                    resendHoldUntilMs = 0;
+                }
+                continue;
+            }
 
             const bool isVideoData =
                 (type == proto::AppPacketType::VideoChunk && plain.size() > sizeof(proto::VideoChunkHeader));
@@ -9802,7 +9847,7 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                         const uint64_t keyframeHoldUntilMs = frame.isKeyFrame
                             ? ComputeKeyframeHoldUntilMs(
                                   frameQueue, decodeGate.LastFedFrameId(), pending, nowMs,
-                                  t->GetLastRttMs(), frame.frameId)
+                                  t->GetLastRttMs(), frame.frameId, resendFrameId, resendHoldUntilMs)
                             : 0;
                         queueDropped =
                             decodeGate.Enqueue(frameQueue, std::move(frame), nowMs, keyframeHoldUntilMs);

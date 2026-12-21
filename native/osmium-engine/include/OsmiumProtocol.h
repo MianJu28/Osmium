@@ -79,7 +79,8 @@ namespace osmium::proto
         P2pPathProbe = 0x52,
         ControlSuperScreen = 0x53,
         ClientVideoStats = 0x54,
-        VideoFrameResend = 0x55
+        VideoFrameResend = 0x55,
+        VideoFrameResendReject = 0x56
     };
 
     enum class VideoCodecId : uint8_t

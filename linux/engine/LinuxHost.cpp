@@ -1703,6 +1703,13 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
             }
         }
         if (!queued) {
+            if (packet.size() >= sizeof(proto::VideoFrameResendPayload)) {
+                const auto* resend = reinterpret_cast<const proto::VideoFrameResendPayload*>(packet.data());
+                proto::VideoFrameResendPayload reject{};
+                reject.hdr.type = static_cast<uint8_t>(Type::VideoFrameResendReject);
+                reject.frameId = resend->frameId;
+                transport.SendEncrypted(Type::VideoFrameResendReject, &reject, sizeof(reject));
+            }
             if (const auto now = MobileTransport::NowMillis(); now - lastKeyRequest_ >= 250) {
                 lastKeyRequest_ = now;
                 keyNackCount_.fetch_add(1, std::memory_order_relaxed);
