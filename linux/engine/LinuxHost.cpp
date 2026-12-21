@@ -543,6 +543,10 @@ private:
     uint32_t wanPathLossPermille_ = 0;
     uint32_t lastFrameIdAtFeedback_ = 0;
     std::atomic<uint64_t> videoTrafficBytes_{0};
+    std::mutex clientVideoStatsMutex_;
+    proto::ClientVideoStatsPayload clientVideoStats_{};
+    uint32_t clientVideoStatsSeq_ = 0;
+    bool clientVideoStatsSeen_ = false;
     struct CachedKeyFrame {
         uint32_t frameId = 0;
         bool isKeyFrame = false;
@@ -757,6 +761,7 @@ void Host::RunVideo() {
     const bool timing = std::getenv("OSMIUM_HOST_TIMING") != nullptr;
     auto timingStart = Clock::now();
     int timingFrames = 0;
+    proto::ClientVideoStatsPayload lastClientStats_{};
     double captureMs = 0;
     double convertMs = 0;
     double sendMs = 0;
@@ -1065,6 +1070,45 @@ void Host::RunVideo() {
                     submitMs / frames, sendAvgMs, fecPct, kf, idrReq, kfNack,
                     profile_.width, profile_.height, profile_.fps,
                     request_.desiredWidth, request_.desiredHeight, request_.desiredFps, route);
+                proto::ClientVideoStatsPayload clientStats{};
+                bool clientStatsSeen = false;
+                {
+                    std::lock_guard lock(clientVideoStatsMutex_);
+                    clientStatsSeen = clientVideoStatsSeen_;
+                    if (clientStatsSeen) clientStats = clientVideoStats_;
+                }
+                if (clientStatsSeen) {
+                    const uint32_t dRx = clientStats.receivedFrames - lastClientStats_.receivedFrames;
+                    const uint32_t dDec = clientStats.decodedFrames - lastClientStats_.decodedFrames;
+                    const uint32_t dRend = clientStats.renderedFrames - lastClientStats_.renderedFrames;
+                    const uint32_t dDrop = clientStats.droppedFrames - lastClientStats_.droppedFrames;
+                    std::fprintf(stderr,
+                        "[host] client osd: seq=%u fps=%.1f bitrateMbps=%.2f decMs=%.2f rttMs=%u "
+                        "loss=%.2f%% rx=%u dRx=%u dec=%u dDec=%u rend=%u dRend=%u drop=%u dDrop=%u "
+                        "stale=%u qdrop=%u gdrop=%u dfail=%u pktsRx=%llu pktsLost=%llu "
+                        "route=%d localPort=%d res=%dx%d native=%dx%d display=%d "
+                        "mouse=%d vmouse=%d hdr=%d yuv444=%d linkSilentMs=%d "
+                        "codec=%.*s decoder=%.*s peer=%.*s local=%.*s\n",
+                        clientStats.sequence, clientStats.fps, clientStats.bitrateMbps,
+                        clientStats.decodeLatencyMs, clientStats.rttMs, clientStats.packetLossPercent,
+                        clientStats.receivedFrames, dRx, clientStats.decodedFrames, dDec,
+                        clientStats.renderedFrames, dRend, clientStats.droppedFrames, dDrop,
+                        clientStats.stalePurgeDroppedFrames, clientStats.queueDroppedFrames,
+                        clientStats.gateDroppedFrames, clientStats.decodeFailures,
+                        static_cast<unsigned long long>(clientStats.receivedPackets),
+                        static_cast<unsigned long long>(clientStats.lostPackets),
+                        clientStats.transportRoute, clientStats.localPort,
+                        clientStats.videoWidth, clientStats.videoHeight,
+                        clientStats.nativeWidth, clientStats.nativeHeight,
+                        clientStats.activeDisplayIndex, clientStats.mouseMode,
+                        clientStats.virtualMouseEngaged, clientStats.enableHdr,
+                        clientStats.enableYuv444, clientStats.linkSilentMs,
+                        static_cast<int>(sizeof(clientStats.codecName)), clientStats.codecName,
+                        static_cast<int>(sizeof(clientStats.decoderName)), clientStats.decoderName,
+                        static_cast<int>(sizeof(clientStats.peerEndpoint)), clientStats.peerEndpoint,
+                        static_cast<int>(sizeof(clientStats.localEndpoint)), clientStats.localEndpoint);
+                    lastClientStats_ = clientStats;
+                }
                 timingStart = submitEnd;
                 timingFrames = 0;
                 captureMs = convertMs = sendMs = submitMs = 0;
@@ -1655,6 +1699,17 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
         }
         return;
     }
+    case Type::ClientVideoStats:
+        if (const auto* report = Packet<proto::ClientVideoStatsPayload>(packet)) {
+            std::lock_guard lock(clientVideoStatsMutex_);
+            if (!clientVideoStatsSeen_ ||
+                static_cast<int32_t>(report->sequence - clientVideoStatsSeq_) > 0) {
+                clientVideoStatsSeq_ = report->sequence;
+                clientVideoStats_ = *report;
+                clientVideoStatsSeen_ = true;
+            }
+        }
+        return;
     case Type::AudioPing:
     case Type::AudioControl:
     case Type::ClientMicAudioFrame:

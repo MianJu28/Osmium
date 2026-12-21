@@ -48,6 +48,7 @@ extern "C" {
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <map>
@@ -6042,6 +6043,54 @@ namespace
         return sentAny;
     }
 
+    void SendClientVideoStats(OsmiumTransport* transport, const OsmiumClientStats& stats,
+                              uint32_t stalePurgeDroppedFrames, uint32_t queueDroppedFrames,
+                              uint32_t gateDroppedFrames, uint32_t decodeFailures,
+                              uint32_t& sequence)
+    {
+        static const bool enabled = [] {
+            const char* value = std::getenv("OSMIUM_CLIENT_OSD_TELEMETRY");
+            return value && (value[0] == '1' || value[0] == 't' || value[0] == 'T' ||
+                             value[0] == 'y' || value[0] == 'Y');
+        }();
+        if (!transport || !enabled) return;
+        proto::ClientVideoStatsPayload report{};
+        report.hdr.type = static_cast<uint8_t>(proto::AppPacketType::ClientVideoStats);
+        report.sequence = sequence++;
+        report.receivedFrames = stats.receivedFrames;
+        report.decodedFrames = stats.decodedFrames;
+        report.renderedFrames = stats.renderedFrames;
+        report.droppedFrames = stats.droppedFrames;
+        report.stalePurgeDroppedFrames = stalePurgeDroppedFrames;
+        report.queueDroppedFrames = queueDroppedFrames;
+        report.gateDroppedFrames = gateDroppedFrames;
+        report.decodeFailures = decodeFailures;
+        report.fps = stats.fps;
+        report.bitrateMbps = stats.bitrateMbps;
+        report.decodeLatencyMs = stats.decodeLatencyMs;
+        report.rttMs = stats.rttMs;
+        report.videoWidth = stats.videoWidth;
+        report.videoHeight = stats.videoHeight;
+        report.nativeWidth = stats.nativeWidth;
+        report.nativeHeight = stats.nativeHeight;
+        report.transportRoute = stats.transportRoute;
+        report.localPort = stats.localPort;
+        report.packetLossPercent = stats.packetLossPercent;
+        report.receivedPackets = stats.receivedPackets;
+        report.lostPackets = stats.lostPackets;
+        report.activeDisplayIndex = stats.activeDisplayIndex;
+        report.mouseMode = stats.mouseMode;
+        report.virtualMouseEngaged = stats.virtualMouseEngaged;
+        report.enableHdr = stats.enableHdr;
+        report.enableYuv444 = stats.enableYuv444;
+        report.linkSilentMs = stats.linkSilentMs;
+        std::memcpy(report.codecName, stats.codecName, sizeof(report.codecName));
+        std::memcpy(report.decoderName, stats.decoderName, sizeof(report.decoderName));
+        std::memcpy(report.peerEndpoint, stats.peerEndpoint, sizeof(report.peerEndpoint));
+        std::memcpy(report.localEndpoint, stats.localEndpoint, sizeof(report.localEndpoint));
+        transport->SendEncrypted(proto::AppPacketType::ClientVideoStats, &report, sizeof(report));
+    }
+
     void EmbeddedClientCallbackLoop(EmbeddedClientContext* ctx)
     {
         while (!ctx->stopFlag.load(std::memory_order_acquire))
@@ -6897,6 +6946,7 @@ namespace
         uint64_t backlogSinceMs = 0;
         uint32_t idrRetryCount = 0;
         uint64_t lastStatsMs = NowMillis();
+        uint32_t clientStatsSequence = 0;
         uint64_t lastDiagMs = lastStatsMs;
         uint64_t lastWaitKeyLogMs = 0;
         uint32_t diagPrevRendered = 0;
@@ -7221,6 +7271,15 @@ namespace
                 CopyStringSafe(stats.localEndpoint, sizeof(stats.localEndpoint),
                                ctx->transport->GetLocalEndpointString());
                 renderedWindow = 0;
+
+                SendClientVideoStats(
+                    ctx->transport, stats,
+                    ctx->reasmStalePurgedP.load(std::memory_order_relaxed) +
+                        ctx->reasmStalePurgedKey.load(std::memory_order_relaxed),
+                    ctx->gateQueueDropped.load(std::memory_order_relaxed),
+                    ctx->gateSelectDropped.load(std::memory_order_relaxed),
+                    ctx->decodeFailCount.load(std::memory_order_relaxed),
+                    clientStatsSequence);
 
                 if (ctx->callbacks.onStatsUpdated)
                 {
@@ -9441,6 +9500,10 @@ OSMIUM_API int32_t Osmium_RunClientSession(
     SessionVideoDecodeGate decodeGate;
     std::atomic<uint32_t> receivedFrames{0};
     std::atomic<uint32_t> droppedFrames{0};
+    std::atomic<uint32_t> stalePurgeDroppedFrames{0};
+    std::atomic<uint32_t> queueDroppedFrames{0};
+    std::atomic<uint32_t> gateDroppedFrames{0};
+    std::atomic<uint32_t> decodeFailureCount{0};
     std::atomic<uint64_t> bytesRecvWindow{0};
     std::atomic<bool> remoteEnded{false};
     std::mutex remoteEndReasonMutex;
@@ -9525,6 +9588,7 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                 if (purged)
                 {
                     droppedFrames.fetch_add(1);
+                    stalePurgeDroppedFrames.fetch_add(1);
                 }
             }
             if (r == 0 || plain.size() < sizeof(proto::AppPacketHeader)) continue;
@@ -9579,6 +9643,7 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                         queueDropped = decodeGate.Enqueue(frameQueue, std::move(frame));
                     }
                     if (queueDropped) droppedFrames.fetch_add(queueDropped);
+                    if (queueDropped) queueDroppedFrames.fetch_add(queueDropped);
                     queueCv.notify_one();
                 }
             }
@@ -9663,6 +9728,7 @@ OSMIUM_API int32_t Osmium_RunClientSession(
     };
     uint64_t lastIdrReqMs = 0, lastStatsMs = NowMillis(), lastGamepadPollMs = 0;
     uint64_t lastDecodeFailureReportMs = 0;
+    uint32_t clientStatsSequence = 0;
 
     while (!g_ClientStopRequested.load() && !remoteEnded.load())
     {
@@ -9716,7 +9782,11 @@ OSMIUM_API int32_t Osmium_RunClientSession(
             if (queuedAfterPop) queuedHead = frameQueue.front().frameId;
             newerFrameReady = hasFrame && !frameQueue.empty() &&
                 (frameQueue.front().isKeyFrame || frameQueue.front().frameId == nextFrame.frameId + 1U);
-            if (gateDropped != 0) droppedFrames.fetch_add(gateDropped);
+            if (gateDropped != 0)
+            {
+                droppedFrames.fetch_add(gateDropped);
+                gateDroppedFrames.fetch_add(gateDropped);
+            }
         }
 
         if (!hasFrame)
@@ -9771,6 +9841,7 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                 }
                 if (!ok || videoFailure)
                 {
+                    decodeFailureCount.fetch_add(1);
                     if (videoFailure)
                     {
                         std::lock_guard<std::mutex> lock(queueMutex);
@@ -9807,6 +9878,14 @@ OSMIUM_API int32_t Osmium_RunClientSession(
             CopyStringSafe(stats.codecName, sizeof(stats.codecName), decoder.GetCodecName());
             CopyStringSafe(stats.decoderName, sizeof(stats.decoderName), decoder.GetDecoderName());
             renderedWindow = 0;
+
+            SendClientVideoStats(
+                t, stats,
+                stalePurgeDroppedFrames.load(std::memory_order_relaxed),
+                queueDroppedFrames.load(std::memory_order_relaxed),
+                gateDroppedFrames.load(std::memory_order_relaxed),
+                decodeFailureCount.load(std::memory_order_relaxed),
+                clientStatsSequence);
 
             if (callbacks && callbacks->onStatsUpdated) callbacks->onStatsUpdated(&stats);
         }

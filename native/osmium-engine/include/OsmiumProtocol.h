@@ -77,7 +77,8 @@ namespace osmium::proto
         KcpSegment = 0x50,
         P2pUpgradeControl = 0x51,
         P2pPathProbe = 0x52,
-        ControlSuperScreen = 0x53
+        ControlSuperScreen = 0x53,
+        ClientVideoStats = 0x54
     };
 
     enum class VideoCodecId : uint8_t
@@ -306,6 +307,46 @@ namespace osmium::proto
         uint64_t hostTimeUs;
         uint16_t audioLossPermille;
         uint16_t playoutBufferMs;
+    };
+
+    // Client-side OSD/telemetry snapshot sent periodically so the host can
+    // correlate its timing/loss logs with what the client displays. All frame
+    // and packet counters are cumulative for the session.
+    struct ClientVideoStatsPayload
+    {
+        AppPacketHeader hdr;
+        uint32_t sequence;
+        uint32_t receivedFrames;
+        uint32_t decodedFrames;
+        uint32_t renderedFrames;
+        uint32_t droppedFrames;
+        uint32_t stalePurgeDroppedFrames;
+        uint32_t queueDroppedFrames;
+        uint32_t gateDroppedFrames;
+        uint32_t decodeFailures;
+        double fps;
+        double bitrateMbps;
+        double decodeLatencyMs;
+        uint32_t rttMs;
+        int32_t videoWidth;
+        int32_t videoHeight;
+        int32_t nativeWidth;
+        int32_t nativeHeight;
+        int32_t transportRoute;
+        int32_t localPort;
+        double packetLossPercent;
+        uint64_t receivedPackets;
+        uint64_t lostPackets;
+        int32_t activeDisplayIndex;
+        int32_t mouseMode;
+        int32_t virtualMouseEngaged;
+        int32_t enableHdr;
+        int32_t enableYuv444;
+        char codecName[32];
+        char decoderName[64];
+        char peerEndpoint[64];
+        char localEndpoint[64];
+        int32_t linkSilentMs;
     };
 
     struct AudioControlPayload
