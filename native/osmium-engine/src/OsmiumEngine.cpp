@@ -6043,16 +6043,29 @@ namespace
         return sentAny;
     }
 
+    bool ClientOsdTelemetryFlag()
+    {
+#if defined(_MSC_VER)
+        char* value = nullptr;
+        size_t length = 0;
+        if (_dupenv_s(&value, &length, "OSMIUM_CLIENT_OSD_TELEMETRY") != 0 || !value) return false;
+        const bool enabled = value[0] == '1' || value[0] == 't' || value[0] == 'T' ||
+                             value[0] == 'y' || value[0] == 'Y';
+        std::free(value);
+        return enabled;
+#else
+        const char* value = std::getenv("OSMIUM_CLIENT_OSD_TELEMETRY");
+        return value && (value[0] == '1' || value[0] == 't' || value[0] == 'T' ||
+                         value[0] == 'y' || value[0] == 'Y');
+#endif
+    }
+
     void SendClientVideoStats(OsmiumTransport* transport, const OsmiumClientStats& stats,
                               uint32_t stalePurgeDroppedFrames, uint32_t queueDroppedFrames,
                               uint32_t gateDroppedFrames, uint32_t decodeFailures,
                               uint32_t& sequence)
     {
-        static const bool enabled = [] {
-            const char* value = std::getenv("OSMIUM_CLIENT_OSD_TELEMETRY");
-            return value && (value[0] == '1' || value[0] == 't' || value[0] == 'T' ||
-                             value[0] == 'y' || value[0] == 'Y');
-        }();
+        static const bool enabled = ClientOsdTelemetryFlag();
         if (!transport || !enabled) return;
         proto::ClientVideoStatsPayload report{};
         report.hdr.type = static_cast<uint8_t>(proto::AppPacketType::ClientVideoStats);
