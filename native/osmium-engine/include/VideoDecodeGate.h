@@ -80,7 +80,7 @@ namespace osmium
             
             
             if (!holdKeyframe && !frame.isKeyFrame && hasQueuedKey && frame.frameId < latestQueuedKeyId &&
-                (waitingForKeyframe || queue.size() > kVideoMaxOrderedBacklog))
+                waitingForKeyframe)
             {
                 return 1;
             }
@@ -88,8 +88,7 @@ namespace osmium
             
             
             
-            if (!holdKeyframe && frame.isKeyFrame &&
-                (waitingForKeyframe || queue.size() > kVideoMaxOrderedBacklog))
+            if (!holdKeyframe && frame.isKeyFrame && waitingForKeyframe)
             {
                 if (position != queue.begin())
                 {
@@ -187,7 +186,10 @@ namespace osmium
                 waitingForKeyframe = true;
             }
 
-            if (waitingForKeyframe || queue.size() > kVideoMaxOrderedBacklog)
+            // Do not jump to a periodic keyframe merely because recovery left a
+            // backlog: those queued frames are decodable and should drain in
+            // order instead of being discarded.
+            if (waitingForKeyframe)
             {
                 auto key = std::find_if(queue.rbegin(), queue.rend(),
                     [](const Frame& queued) { return queued.isKeyFrame; });

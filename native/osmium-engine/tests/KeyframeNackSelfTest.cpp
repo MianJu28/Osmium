@@ -1,8 +1,10 @@
 #include "VideoReassembler.h"
+#include "VideoDecodeGate.h"
 #include "VideoKeyframeRepair.h"
 #include "WanVideoPolicy.h"
 
 #include <cassert>
+#include <deque>
 #include <vector>
 
 int main()
@@ -135,4 +137,24 @@ int main()
     assert(!reassembler.PushChunk(&chunk, wanFrame.data(), wanStride, 3000, assembled));
     assert(!reassembler.PushChunk(&chunk, wanFrame.data(), wanStride, 3490, assembled));
     assert(reassembler.PurgeStale(3501, 30));
+
+    struct GateFrame {
+        uint32_t frameId;
+        bool isKeyFrame;
+    };
+    osmium::VideoDecodeGate<GateFrame> gate;
+    gate.Reset();
+    std::deque<GateFrame> queue;
+    gate.Enqueue(queue, GateFrame{1, true}, 1000, 0);
+    GateFrame fed{};
+    uint32_t dropped = 0;
+    assert(gate.SelectNext(queue, 1000, dropped, fed, 30));
+    for (uint32_t id = 2; id <= 10; ++id) gate.Enqueue(queue, GateFrame{id, false}, 2000, 0);
+    gate.Enqueue(queue, GateFrame{11, true}, 2000, 0);
+    for (uint32_t id = 2; id <= 11; ++id)
+    {
+        assert(gate.SelectNext(queue, 2100, dropped, fed, 30));
+        assert(fed.frameId == id);
+    }
+    assert(dropped == 0);
 }

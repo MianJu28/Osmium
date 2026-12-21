@@ -1480,7 +1480,7 @@ void Host::SendFrame(const AVPacket& source, uint64_t capturedAt, bool desktopPa
         for (const auto& entry : frameCache_) cachedBytes += entry.data.size();
         constexpr size_t kMaxCachedBytes = 48ULL * 1024 * 1024;
         while (!frameCache_.empty() &&
-               (frameCache_.size() > 384 || cachedBytes > kMaxCachedBytes ||
+               (frameCache_.size() > 1024 || cachedBytes > kMaxCachedBytes ||
                 (cacheNowMs > frameCache_.front().sentMs &&
                  cacheNowMs - frameCache_.front().sentMs > 6500))) {
             cachedBytes -= frameCache_.front().data.size();
