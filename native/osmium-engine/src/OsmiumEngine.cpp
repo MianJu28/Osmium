@@ -6097,7 +6097,14 @@ namespace
         const uint32_t missingFrameId = FindMissingFrameId(queue, lastFedFrameId);
         uint64_t holdUntilMs =
             (missingFrameId == resendFrameId && resendHoldUntilMs > nowMs) ? resendHoldUntilMs : 0;
-        for (auto pit = pending.find(missingFrameId); pit != pending.end(); ++pit)
+        auto first = pending.find(missingFrameId);
+        if (first == pending.end()) return holdUntilMs;
+        if (first->second.totalChunks < 2 ||
+            first->second.receivedCount >= first->second.totalChunks)
+        {
+            return holdUntilMs;
+        }
+        for (auto pit = first; pit != pending.end(); ++pit)
         {
             const auto& pf = pit->second;
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
@@ -6500,6 +6507,7 @@ namespace
                 {
                     const auto* reject = reinterpret_cast<const proto::VideoFrameResendPayload*>(plain.data());
                     rejectedResendFrameId = reject->frameId;
+                    pending.erase(reject->frameId);
                     if (resendFrameId == reject->frameId)
                     {
                         resendFrameId = 0;
@@ -9829,6 +9837,7 @@ OSMIUM_API int32_t Osmium_RunClientSession(
             {
                 const auto* reject = reinterpret_cast<const proto::VideoFrameResendPayload*>(plain.data());
                 rejectedResendFrameId = reject->frameId;
+                pending.erase(reject->frameId);
                 if (resendFrameId == reject->frameId)
                 {
                     resendFrameId = 0;

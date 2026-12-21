@@ -1473,7 +1473,9 @@ void Host::SendFrame(const AVPacket& source, uint64_t capturedAt, bool desktopPa
         cached.maxChunkPayload = maxChunkPayload;
         cached.totalChunks = static_cast<uint16_t>(count);
         cached.totalRetransmittedChunks = 0;
-        if (count >= 2) cached.data.assign(source.data, source.data + source.size);
+        // Whole-frame resend can be requested even for a tiny single-chunk
+        // frame, so cache payload for every frame.
+        cached.data.assign(source.data, source.data + source.size);
         frameCache_.push_back(std::move(cached));
         const uint64_t cacheNowMs = MobileTransport::NowMillis();
         size_t cachedBytes = 0;
@@ -1680,8 +1682,12 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
         return;
     case Type::VideoKeyChunkNack: {
         bool queued = false;
+        bool hasFrameId = false;
+        uint32_t rejectedFrameId = 0;
         if (packet.size() >= proto::kVideoKeyChunkNackHeaderSize) {
             const auto* nack = reinterpret_cast<const proto::VideoKeyChunkNackPayload*>(packet.data());
+            hasFrameId = true;
+            rejectedFrameId = nack->frameId;
             const uint16_t count = std::min<uint16_t>(nack->missingCount, proto::kMaxNackChunksPerPacket);
             const size_t expected =
                 proto::kVideoKeyChunkNackHeaderSize + static_cast<size_t>(count) * sizeof(uint16_t);
@@ -1703,11 +1709,10 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
             }
         }
         if (!queued) {
-            if (packet.size() >= sizeof(proto::VideoFrameResendPayload)) {
-                const auto* resend = reinterpret_cast<const proto::VideoFrameResendPayload*>(packet.data());
+            if (hasFrameId) {
                 proto::VideoFrameResendPayload reject{};
                 reject.hdr.type = static_cast<uint8_t>(Type::VideoFrameResendReject);
-                reject.frameId = resend->frameId;
+                reject.frameId = rejectedFrameId;
                 transport.SendEncrypted(Type::VideoFrameResendReject, &reject, sizeof(reject));
             }
             if (const auto now = MobileTransport::NowMillis(); now - lastKeyRequest_ >= 250) {
@@ -1720,8 +1725,12 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
     }
     case Type::VideoFrameResend: {
         bool queued = false;
+        bool hasFrameId = false;
+        uint32_t rejectedFrameId = 0;
         if (packet.size() >= sizeof(proto::VideoFrameResendPayload)) {
             const auto* resend = reinterpret_cast<const proto::VideoFrameResendPayload*>(packet.data());
+            hasFrameId = true;
+            rejectedFrameId = resend->frameId;
             PendingKeyNackRequest req;
             req.frameId = resend->frameId;
             std::lock_guard lock(keyNackMutex_);
@@ -1740,6 +1749,12 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
             }
         }
         if (!queued) {
+            if (hasFrameId) {
+                proto::VideoFrameResendPayload reject{};
+                reject.hdr.type = static_cast<uint8_t>(Type::VideoFrameResendReject);
+                reject.frameId = rejectedFrameId;
+                transport.SendEncrypted(Type::VideoFrameResendReject, &reject, sizeof(reject));
+            }
             if (const auto now = MobileTransport::NowMillis(); now - lastKeyRequest_ >= 250) {
                 lastKeyRequest_ = now;
                 keyNackCount_.fetch_add(1, std::memory_order_relaxed);
