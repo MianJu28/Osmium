@@ -157,4 +157,19 @@ int main()
         assert(fed.frameId == id);
     }
     assert(dropped == 0);
+
+    // A keyframe already queued before the gap detector runs must still be
+    // held once repair state is reported, instead of clearing the backlog.
+    gate.Reset();
+    queue.clear();
+    gate.Enqueue(queue, GateFrame{1, true}, 1000, 0);
+    assert(gate.SelectNext(queue, 1000, dropped, fed, 30));
+    for (uint32_t id = 3; id <= 10; ++id) gate.Enqueue(queue, GateFrame{id, false}, 2000, 0);
+    gate.Enqueue(queue, GateFrame{11, true}, 2000, 0);
+    assert(queue.size() == 9);
+    gate.SetKeyframeHoldUntil(7000, 2100);
+    assert(!gate.SelectNext(queue, 2100, dropped, fed, 30));
+    gate.SetKeyframeHoldUntil(0, 2100);
+    assert(gate.SelectNext(queue, 2100, dropped, fed, 30));
+    assert(fed.frameId == 11 && dropped == 8);
 }

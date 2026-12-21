@@ -13,7 +13,9 @@ namespace osmium
     inline constexpr std::size_t kVideoMaxOrderedBacklog = 4;
     
     
-    inline constexpr std::size_t kVideoMaxQueuedFrames = 256;
+    // Allow a 6+ second recovery backlog at 120fps instead of dropping frames
+    // once a slower path has been repaired.
+    inline constexpr std::size_t kVideoMaxQueuedFrames = 768;
 
     constexpr std::uint64_t VideoReorderWaitMs(bool orderedRelay, std::uint64_t rttMs)
     {
@@ -41,6 +43,11 @@ namespace osmium
         {
             waitingForKeyframe = true;
             m_RequiresKeyframe = true;
+        }
+
+        void SetKeyframeHoldUntil(std::uint64_t untilMs, std::uint64_t nowMs)
+        {
+            m_KeyframeHoldUntilMs = untilMs > nowMs ? untilMs : 0;
         }
 
         

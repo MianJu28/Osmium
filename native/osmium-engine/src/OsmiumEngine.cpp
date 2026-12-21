@@ -6090,6 +6090,27 @@ namespace
     }
 
     template <typename Queue, typename PendingMap>
+    uint64_t ComputeRepairHoldUntilMs(const Queue& queue, uint32_t lastFedFrameId,
+                                      const PendingMap& pending, uint64_t nowMs, uint64_t rttMs,
+                                      uint32_t resendFrameId, uint64_t resendHoldUntilMs)
+    {
+        const uint32_t missingFrameId = FindMissingFrameId(queue, lastFedFrameId);
+        uint64_t holdUntilMs =
+            (missingFrameId == resendFrameId && resendHoldUntilMs > nowMs) ? resendHoldUntilMs : 0;
+        for (auto pit = pending.find(missingFrameId); pit != pending.end(); ++pit)
+        {
+            const auto& pf = pit->second;
+            if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
+            const uint64_t deadlineMs =
+                pf.isKeyFrame
+                    ? video::KeyframeRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs)
+                    : video::PFrameRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
+            if (deadlineMs > nowMs) holdUntilMs = (std::max)(holdUntilMs, deadlineMs);
+        }
+        return holdUntilMs;
+    }
+
+    template <typename Queue, typename PendingMap>
     uint64_t ComputeKeyframeHoldUntilMs(const Queue& queue, uint32_t lastFedFrameId,
                                         const PendingMap& pending, uint64_t nowMs, uint64_t rttMs,
                                         uint32_t incomingKeyframeId, uint32_t resendFrameId,
@@ -6395,6 +6416,14 @@ namespace
                                         260ULL, 650ULL),
                             std::memory_order_relaxed);
                     }
+                }
+                uint64_t repairHoldUntilMs = 0;
+                {
+                    std::lock_guard<std::mutex> ql(ctx->queueMutex);
+                    repairHoldUntilMs = ComputeRepairHoldUntilMs(
+                        ctx->frameQueue, ctx->decodeGate.LastFedFrameId(), pending, nowMs,
+                        ctx->transport->GetLastRttMs(), resendFrameId, resendHoldUntilMs);
+                    ctx->decodeGate.SetKeyframeHoldUntil(repairHoldUntilMs, nowMs);
                 }
             }
             if (!pending.empty() && (nowMs - lastStalePurgeMs) >= 40)
@@ -9753,6 +9782,14 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                         lastFrameResendSentMs = nowMs;
                         SendFrameResendRequest(t, missingFrameId);
                     }
+                }
+                uint64_t repairHoldUntilMs = 0;
+                {
+                    std::lock_guard<std::mutex> ql(queueMutex);
+                    repairHoldUntilMs = ComputeRepairHoldUntilMs(
+                        frameQueue, decodeGate.LastFedFrameId(), pending, nowMs,
+                        t->GetLastRttMs(), resendFrameId, resendHoldUntilMs);
+                    decodeGate.SetKeyframeHoldUntil(repairHoldUntilMs, nowMs);
                 }
             }
             if (!pending.empty() && (nowMs - lastStalePurgeMs) >= 40)
