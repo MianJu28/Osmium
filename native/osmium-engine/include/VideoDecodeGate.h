@@ -34,6 +34,7 @@ namespace osmium
             m_HasFedFrame = false;
             m_LastFedFrameId = 0;
             m_GapSinceMs = 0;
+            m_KeyframeHoldUntilMs = 0;
         }
 
         void RequireKeyframe()
@@ -50,7 +51,8 @@ namespace osmium
         
         
         
-        std::uint32_t Enqueue(std::deque<Frame>& queue, Frame&& frame)
+        std::uint32_t Enqueue(std::deque<Frame>& queue, Frame&& frame,
+                              std::uint64_t nowMs = 0, std::uint64_t holdKeyframeUntilMs = 0)
         {
             if (m_HasFedFrame && frame.frameId <= m_LastFedFrameId) return 1;
 
@@ -65,9 +67,19 @@ namespace osmium
             const bool hasQueuedKey = (latestKeyIt != queue.rend());
             const std::uint32_t latestQueuedKeyId = hasQueuedKey ? latestKeyIt->frameId : 0;
 
+            if (frame.isKeyFrame && !m_RequiresKeyframe)
+            {
+                m_KeyframeHoldUntilMs =
+                    holdKeyframeUntilMs > nowMs && queue.size() < kVideoMaxQueuedFrames
+                        ? holdKeyframeUntilMs
+                        : 0;
+            }
+            const bool holdKeyframe = !m_RequiresKeyframe && m_KeyframeHoldUntilMs > nowMs &&
+                                      queue.size() < kVideoMaxQueuedFrames;
+
             
             
-            if (!frame.isKeyFrame && hasQueuedKey && frame.frameId < latestQueuedKeyId &&
+            if (!holdKeyframe && !frame.isKeyFrame && hasQueuedKey && frame.frameId < latestQueuedKeyId &&
                 (waitingForKeyframe || queue.size() > kVideoMaxOrderedBacklog))
             {
                 return 1;
@@ -76,7 +88,8 @@ namespace osmium
             
             
             
-            if (frame.isKeyFrame && (waitingForKeyframe || queue.size() > kVideoMaxOrderedBacklog))
+            if (!holdKeyframe && frame.isKeyFrame &&
+                (waitingForKeyframe || queue.size() > kVideoMaxOrderedBacklog))
             {
                 if (position != queue.begin())
                 {
@@ -180,9 +193,16 @@ namespace osmium
                     [](const Frame& queued) { return queued.isKeyFrame; });
                 if (key != queue.rend())
                 {
-                    auto next = std::prev(key.base());
-                    dropped += static_cast<std::uint32_t>(next - queue.begin());
-                    queue.erase(queue.begin(), next);
+                    const bool holdKeyframe =
+                        !m_RequiresKeyframe && m_KeyframeHoldUntilMs > nowMs &&
+                        queue.size() < kVideoMaxQueuedFrames;
+                    if (waitingForKeyframe && holdKeyframe) return false;
+                    if (!holdKeyframe)
+                    {
+                        auto next = std::prev(key.base());
+                        dropped += static_cast<std::uint32_t>(next - queue.begin());
+                        queue.erase(queue.begin(), next);
+                    }
                 }
                 else if (waitingForKeyframe)
                 {
@@ -209,5 +229,6 @@ namespace osmium
         bool m_HasFedFrame = false;
         std::uint32_t m_LastFedFrameId = 0;
         std::uint64_t m_GapSinceMs = 0;
+        std::uint64_t m_KeyframeHoldUntilMs = 0;
     };
 }

@@ -1476,10 +1476,14 @@ void Host::SendFrame(const AVPacket& source, uint64_t capturedAt, bool desktopPa
         if (count >= 2) cached.data.assign(source.data, source.data + source.size);
         frameCache_.push_back(std::move(cached));
         const uint64_t cacheNowMs = MobileTransport::NowMillis();
+        size_t cachedBytes = 0;
+        for (const auto& entry : frameCache_) cachedBytes += entry.data.size();
+        constexpr size_t kMaxCachedBytes = 48ULL * 1024 * 1024;
         while (!frameCache_.empty() &&
-               (frameCache_.size() > 128 ||
+               (frameCache_.size() > 384 || cachedBytes > kMaxCachedBytes ||
                 (cacheNowMs > frameCache_.front().sentMs &&
-                 cacheNowMs - frameCache_.front().sentMs > 2500))) {
+                 cacheNowMs - frameCache_.front().sentMs > 6500))) {
+            cachedBytes -= frameCache_.front().data.size();
             frameCache_.pop_front();
         }
     }

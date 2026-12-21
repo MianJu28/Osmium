@@ -6000,7 +6000,11 @@ namespace
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
 
 
-            if (pf.nackAttempts >= 5) continue;
+            // P frames may need to survive a multi-second direct-path socket
+            // rebuild; keep retrying them until the 6s repair deadline. Key
+            // frames still get a new IDR quickly, so five rounds are enough.
+            const uint8_t maxNackAttempts = pf.isKeyFrame ? 5 : 48;
+            if (pf.nackAttempts >= maxNackAttempts) continue;
             const uint64_t idleMs = (nowMs >= pf.lastChunkMs) ? (nowMs - pf.lastChunkMs) : 0ULL;
             const bool newerFrameArrived = (maxSeenFrameId > it->first);
             const auto [reorderTriggerMs, stallTriggerMs, nackRetryMs] = video::NackTiming(lan, it->first, rttMs);
@@ -6401,7 +6405,34 @@ namespace
                         uint32_t queueDropped;
                         {
                             std::lock_guard<std::mutex> ql(ctx->queueMutex);
-                            queueDropped = ctx->decodeGate.Enqueue(ctx->frameQueue, std::move(frame));
+                            uint64_t keyframeHoldUntilMs = 0;
+                            if (frame.isKeyFrame)
+                            {
+                                const uint64_t rttMs = ctx->transport->GetLastRttMs();
+                                const uint32_t expectedFrameId = ctx->decodeGate.LastFedFrameId() + 1;
+                                auto pit = pending.find(expectedFrameId);
+                                if (pit != pending.end() && !pit->second.isKeyFrame &&
+                                    pit->second.totalChunks >= 2 &&
+                                    pit->second.receivedCount < pit->second.totalChunks)
+                                {
+                                    for (; pit != pending.end() && pit->first < frame.frameId; ++pit)
+                                    {
+                                        const auto& pf = pit->second;
+                                        if (pf.isKeyFrame || pf.totalChunks < 2 ||
+                                            pf.receivedCount >= pf.totalChunks)
+                                        {
+                                            continue;
+                                        }
+                                        const uint64_t deadlineMs = video::PFrameRepairDeadlineMs(
+                                            pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
+                                        if (deadlineMs > nowMs)
+                                            keyframeHoldUntilMs =
+                                                (std::max)(keyframeHoldUntilMs, deadlineMs);
+                                    }
+                                }
+                            }
+                            queueDropped = ctx->decodeGate.Enqueue(
+                                ctx->frameQueue, std::move(frame), nowMs, keyframeHoldUntilMs);
                         }
                         if (queueDropped)
                         {
@@ -9651,7 +9682,34 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                     uint32_t queueDropped;
                     {
                         std::lock_guard<std::mutex> ql(queueMutex);
-                        queueDropped = decodeGate.Enqueue(frameQueue, std::move(frame));
+                        uint64_t keyframeHoldUntilMs = 0;
+                        if (frame.isKeyFrame)
+                        {
+                            const uint64_t rttMs = t->GetLastRttMs();
+                            const uint32_t expectedFrameId = decodeGate.LastFedFrameId() + 1;
+                            auto pit = pending.find(expectedFrameId);
+                            if (pit != pending.end() && !pit->second.isKeyFrame &&
+                                pit->second.totalChunks >= 2 &&
+                                pit->second.receivedCount < pit->second.totalChunks)
+                            {
+                                for (; pit != pending.end() && pit->first < frame.frameId; ++pit)
+                                {
+                                    const auto& pf = pit->second;
+                                    if (pf.isKeyFrame || pf.totalChunks < 2 ||
+                                        pf.receivedCount >= pf.totalChunks)
+                                    {
+                                        continue;
+                                    }
+                                    const uint64_t deadlineMs = video::PFrameRepairDeadlineMs(
+                                        pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
+                                    if (deadlineMs > nowMs)
+                                        keyframeHoldUntilMs =
+                                            (std::max)(keyframeHoldUntilMs, deadlineMs);
+                                }
+                            }
+                        }
+                        queueDropped =
+                            decodeGate.Enqueue(frameQueue, std::move(frame), nowMs, keyframeHoldUntilMs);
                     }
                     if (queueDropped) droppedFrames.fetch_add(queueDropped);
                     if (queueDropped) queueDroppedFrames.fetch_add(queueDropped);

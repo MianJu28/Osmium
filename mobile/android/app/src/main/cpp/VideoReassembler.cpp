@@ -344,7 +344,8 @@ namespace osmium::mobile
         {
             auto& pf = it->second;
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
-            if (pf.nackAttempts >= 5) continue;
+            const uint8_t maxNackAttempts = pf.isKeyFrame ? 5 : 48;
+            if (pf.nackAttempts >= maxNackAttempts) continue;
             const uint64_t idleMs = (nowMs >= pf.lastChunkMs) ? (nowMs - pf.lastChunkMs) : 0ULL;
             const bool newerFrameArrived = (m_MaxSeenFrameId > it->first);
             const auto [reorderTriggerMs, stallTriggerMs, nackRetryMs] = video::NackTiming(lan, it->first, rttMs);

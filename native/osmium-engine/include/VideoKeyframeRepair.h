@@ -34,8 +34,9 @@ namespace osmium::video
         return (std::clamp)(rttMs * 4 + 350, uint64_t{500}, uint64_t{1400});
     }
 
-    // A P frame gets up to 5 NACK rounds; keep it around long enough for the
-    // last retry to come back instead of purging it while a repair is in flight.
+    // A P frame can be retried across a direct-path socket rebuild; keep it
+    // around long enough for late repair traffic instead of purging it while a
+    // repair is still in flight.
     inline uint64_t PFrameRepairTimeoutMs(uint64_t rttMs)
     {
         return (std::clamp)(rttMs * 6 + 400, uint64_t{600}, uint64_t{2000});
@@ -57,7 +58,11 @@ namespace osmium::video
     {
         const uint64_t base = firstMs + PFrameRepairTimeoutMs(rttMs);
         const uint64_t grace = (std::clamp)(rttMs + 100, uint64_t{150}, uint64_t{400});
-        const uint64_t latest = base + 300;
+        // Direct-path recovery can take several seconds to switch sockets. Keep
+        // the frame alive while NACK retries keep making progress so the
+        // repaired P frame can resume decode instead of forcing a keyframe
+        // jump that drops the whole queued backlog.
+        const uint64_t latest = firstMs + 6000;
         const uint64_t progress = (std::max)(lastChunkMs, lastNackMs);
         return (std::clamp)(progress + grace, base, latest);
     }
