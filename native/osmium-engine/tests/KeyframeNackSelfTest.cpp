@@ -172,4 +172,16 @@ int main()
     gate.SetKeyframeHoldUntil(0, 2100);
     assert(gate.SelectNext(queue, 2100, dropped, fed, 30));
     assert(fed.frameId == 11 && dropped == 8);
+
+    // Severe loss must shorten the repair window so playback recovers fast
+    // instead of freezing for seconds waiting on an unreliable repair.
+    assert(MaxRepairWindowMs(1200) == 1200);
+    assert(MaxRepairWindowMs(500) == 2200);
+    assert(MaxRepairWindowMs(200) == 6000);
+    const uint64_t severeDeadline =
+        KeyframeRepairDeadlineMs(1000, 1050, 1100, 30, MaxRepairWindowMs(1200));
+    assert(severeDeadline <= 2200);
+    const uint64_t cleanDeadline =
+        PFrameRepairDeadlineMs(1000, 1050, 1100, 30, MaxRepairWindowMs(200));
+    assert(cleanDeadline <= 7000);
 }

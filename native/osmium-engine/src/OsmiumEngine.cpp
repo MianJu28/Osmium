@@ -6092,7 +6092,8 @@ namespace
     template <typename Queue, typename PendingMap>
     uint64_t ComputeRepairHoldUntilMs(const Queue& queue, uint32_t lastFedFrameId,
                                       const PendingMap& pending, uint64_t nowMs, uint64_t rttMs,
-                                      uint32_t resendFrameId, uint64_t resendHoldUntilMs)
+                                      uint32_t resendFrameId, uint64_t resendHoldUntilMs,
+                                      uint32_t lossX100)
     {
         const uint32_t missingFrameId = FindMissingFrameId(queue, lastFedFrameId);
         uint64_t holdUntilMs =
@@ -6104,14 +6105,15 @@ namespace
         {
             return holdUntilMs;
         }
+        const uint64_t maxWindowMs = video::MaxRepairWindowMs(lossX100);
         for (auto pit = first; pit != pending.end(); ++pit)
         {
             const auto& pf = pit->second;
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
             const uint64_t deadlineMs =
                 pf.isKeyFrame
-                    ? video::KeyframeRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs)
-                    : video::PFrameRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
+                    ? video::KeyframeRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs, maxWindowMs)
+                    : video::PFrameRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs, maxWindowMs);
             if (deadlineMs > nowMs) holdUntilMs = (std::max)(holdUntilMs, deadlineMs);
         }
         return holdUntilMs;
@@ -6121,7 +6123,7 @@ namespace
     uint64_t ComputeKeyframeHoldUntilMs(const Queue& queue, uint32_t lastFedFrameId,
                                         const PendingMap& pending, uint64_t nowMs, uint64_t rttMs,
                                         uint32_t incomingKeyframeId, uint32_t resendFrameId,
-                                        uint64_t resendHoldUntilMs)
+                                        uint64_t resendHoldUntilMs, uint32_t lossX100)
     {
         // LastFedFrameId lags the receive queue under jitter/backlog. Skip the
         // already-queued contiguous frames to find the frame that actually
@@ -6141,14 +6143,15 @@ namespace
         {
             return holdUntilMs;
         }
+        const uint64_t maxWindowMs = video::MaxRepairWindowMs(lossX100);
         for (; pit != pending.end() && pit->first < incomingKeyframeId; ++pit)
         {
             const auto& pf = pit->second;
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
             const uint64_t deadlineMs =
                 pf.isKeyFrame
-                    ? video::KeyframeRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs)
-                    : video::PFrameRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
+                    ? video::KeyframeRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs, maxWindowMs)
+                    : video::PFrameRepairDeadlineMs(pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs, maxWindowMs);
             if (deadlineMs > nowMs) holdUntilMs = (std::max)(holdUntilMs, deadlineMs);
         }
         return holdUntilMs;
@@ -6402,7 +6405,8 @@ namespace
                 }
                 else
                 {
-                    constexpr uint64_t kMaxFrameResendWindowMs = 5500;
+                    const uint32_t lossX100 = ctx->transport->GetRecentLossPercentX100();
+                    const uint64_t kMaxFrameResendWindowMs = video::MaxRepairWindowMs(lossX100);
                     if (missingFrameId != resendFrameId)
                     {
                         resendFrameId = missingFrameId;
@@ -6429,7 +6433,8 @@ namespace
                     std::lock_guard<std::mutex> ql(ctx->queueMutex);
                     repairHoldUntilMs = ComputeRepairHoldUntilMs(
                         ctx->frameQueue, ctx->decodeGate.LastFedFrameId(), pending, nowMs,
-                        ctx->transport->GetLastRttMs(), resendFrameId, resendHoldUntilMs);
+                        ctx->transport->GetLastRttMs(), resendFrameId, resendHoldUntilMs,
+                        ctx->transport->GetRecentLossPercentX100());
                     ctx->decodeGate.SetKeyframeHoldUntil(repairHoldUntilMs, nowMs);
                 }
             }
@@ -6575,7 +6580,7 @@ namespace
                                 ? ComputeKeyframeHoldUntilMs(
                                       ctx->frameQueue, ctx->decodeGate.LastFedFrameId(), pending, nowMs,
                                       ctx->transport->GetLastRttMs(), frame.frameId, resendFrameId,
-                                      resendHoldUntilMs)
+                                      resendHoldUntilMs, ctx->transport->GetRecentLossPercentX100())
                                 : 0;
                             queueDropped = ctx->decodeGate.Enqueue(
                                 ctx->frameQueue, std::move(frame), nowMs, keyframeHoldUntilMs);
@@ -9774,7 +9779,8 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                 }
                 else
                 {
-                    constexpr uint64_t kMaxFrameResendWindowMs = 5500;
+                    const uint32_t lossX100 = t->GetRecentLossPercentX100();
+                    const uint64_t kMaxFrameResendWindowMs = video::MaxRepairWindowMs(lossX100);
                     if (missingFrameId != resendFrameId)
                     {
                         resendFrameId = missingFrameId;
@@ -9796,7 +9802,8 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                     std::lock_guard<std::mutex> ql(queueMutex);
                     repairHoldUntilMs = ComputeRepairHoldUntilMs(
                         frameQueue, decodeGate.LastFedFrameId(), pending, nowMs,
-                        t->GetLastRttMs(), resendFrameId, resendHoldUntilMs);
+                        t->GetLastRttMs(), resendFrameId, resendHoldUntilMs,
+                        t->GetRecentLossPercentX100());
                     decodeGate.SetKeyframeHoldUntil(repairHoldUntilMs, nowMs);
                 }
             }
@@ -9893,7 +9900,8 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                         const uint64_t keyframeHoldUntilMs = frame.isKeyFrame
                             ? ComputeKeyframeHoldUntilMs(
                                   frameQueue, decodeGate.LastFedFrameId(), pending, nowMs,
-                                  t->GetLastRttMs(), frame.frameId, resendFrameId, resendHoldUntilMs)
+                                  t->GetLastRttMs(), frame.frameId, resendFrameId, resendHoldUntilMs,
+                                  t->GetRecentLossPercentX100())
                             : 0;
                         queueDropped =
                             decodeGate.Enqueue(frameQueue, std::move(frame), nowMs, keyframeHoldUntilMs);
