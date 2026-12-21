@@ -6000,11 +6000,10 @@ namespace
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
 
 
-            // P frames may need to survive a multi-second direct-path socket
-            // rebuild; keep retrying them until the 6s repair deadline. Key
-            // frames still get a new IDR quickly, so five rounds are enough.
-            const uint8_t maxNackAttempts = pf.isKeyFrame ? 5 : 48;
-            if (pf.nackAttempts >= maxNackAttempts) continue;
+            // Both key frames and P frames may need to survive a multi-second
+            // direct-path socket rebuild; keep retrying until the 6s repair
+            // deadline instead of jumping to a newer keyframe too early.
+            if (pf.nackAttempts >= 48) continue;
             const uint64_t idleMs = (nowMs >= pf.lastChunkMs) ? (nowMs - pf.lastChunkMs) : 0ULL;
             const bool newerFrameArrived = (maxSeenFrameId > it->first);
             const auto [reorderTriggerMs, stallTriggerMs, nackRetryMs] = video::NackTiming(lan, it->first, rttMs);
@@ -6411,20 +6410,22 @@ namespace
                                 const uint64_t rttMs = ctx->transport->GetLastRttMs();
                                 const uint32_t expectedFrameId = ctx->decodeGate.LastFedFrameId() + 1;
                                 auto pit = pending.find(expectedFrameId);
-                                if (pit != pending.end() && !pit->second.isKeyFrame &&
-                                    pit->second.totalChunks >= 2 &&
+                                if (pit != pending.end() && pit->second.totalChunks >= 2 &&
                                     pit->second.receivedCount < pit->second.totalChunks)
                                 {
                                     for (; pit != pending.end() && pit->first < frame.frameId; ++pit)
                                     {
                                         const auto& pf = pit->second;
-                                        if (pf.isKeyFrame || pf.totalChunks < 2 ||
-                                            pf.receivedCount >= pf.totalChunks)
+                                        if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks)
                                         {
                                             continue;
                                         }
-                                        const uint64_t deadlineMs = video::PFrameRepairDeadlineMs(
-                                            pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
+                                        const uint64_t deadlineMs =
+                                            pf.isKeyFrame
+                                                ? video::KeyframeRepairDeadlineMs(
+                                                      pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs)
+                                                : video::PFrameRepairDeadlineMs(
+                                                      pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
                                         if (deadlineMs > nowMs)
                                             keyframeHoldUntilMs =
                                                 (std::max)(keyframeHoldUntilMs, deadlineMs);
@@ -9688,20 +9689,22 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                             const uint64_t rttMs = t->GetLastRttMs();
                             const uint32_t expectedFrameId = decodeGate.LastFedFrameId() + 1;
                             auto pit = pending.find(expectedFrameId);
-                            if (pit != pending.end() && !pit->second.isKeyFrame &&
-                                pit->second.totalChunks >= 2 &&
+                            if (pit != pending.end() && pit->second.totalChunks >= 2 &&
                                 pit->second.receivedCount < pit->second.totalChunks)
                             {
                                 for (; pit != pending.end() && pit->first < frame.frameId; ++pit)
                                 {
                                     const auto& pf = pit->second;
-                                    if (pf.isKeyFrame || pf.totalChunks < 2 ||
-                                        pf.receivedCount >= pf.totalChunks)
+                                    if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks)
                                     {
                                         continue;
                                     }
-                                    const uint64_t deadlineMs = video::PFrameRepairDeadlineMs(
-                                        pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
+                                    const uint64_t deadlineMs =
+                                        pf.isKeyFrame
+                                            ? video::KeyframeRepairDeadlineMs(
+                                                  pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs)
+                                            : video::PFrameRepairDeadlineMs(
+                                                  pf.createdMs, pf.lastChunkMs, pf.lastNackMs, rttMs);
                                     if (deadlineMs > nowMs)
                                         keyframeHoldUntilMs =
                                             (std::max)(keyframeHoldUntilMs, deadlineMs);

@@ -47,8 +47,10 @@ namespace osmium::video
     {
         const uint64_t base = firstMs + KeyframeRepairTimeoutMs(rttMs);
         const uint64_t grace = (std::clamp)(rttMs + 100, uint64_t{150}, uint64_t{400});
-        // Give a recent repair a round trip to finish, with a fixed upper bound.
-        const uint64_t latest = (std::min)(base + 300, firstMs + 1400);
+        // Keep a keyframe repair alive across a direct-path socket rebuild too;
+        // otherwise a late keyframe NACK is abandoned and the next keyframe
+        // drops the queued P frames it would have made decodable.
+        const uint64_t latest = firstMs + 6000;
         const uint64_t progress = (std::max)(lastChunkMs, lastNackMs);
         return (std::clamp)(progress + grace, base, latest);
     }

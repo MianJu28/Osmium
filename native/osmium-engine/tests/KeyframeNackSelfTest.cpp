@@ -127,7 +127,8 @@ int main()
                == (i == nack.missingCount - 1));
     }
     assert(assembled.payload == wanFrame);
-    assert(KeyframeRepairDeadlineMs(2000, 2600, 2740, 30) == 2800);
+    assert(KeyframeRepairDeadlineMs(2000, 2600, 2740, 30) == 2890);
+    assert(KeyframeRepairDeadlineMs(2000, 2600, 5900, 30) == 6050);
 
     chunk.frameId = 3;
     chunk.chunkIndex = 0;
