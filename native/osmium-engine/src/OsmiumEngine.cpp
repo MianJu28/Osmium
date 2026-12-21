@@ -5994,7 +5994,7 @@ namespace
         bool sentAny = false;
         int sentCount = 0;
 
-        for (auto it = pending.rbegin(); it != pending.rend() && sentCount < 2; ++it)
+        for (auto it = pending.begin(); it != pending.end() && sentCount < 2; ++it)
         {
             auto& pf = it->second;
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
@@ -6030,7 +6030,7 @@ namespace
                 if (nackSentCounter) nackSentCounter->fetch_add(1, std::memory_order_relaxed);
 
 
-                if (activeKeyNackUntilMs && pf.nackAttempts == 1)
+                if (activeKeyNackUntilMs)
                 {
                     activeKeyNackUntilMs->store(
                         nowMs + std::clamp<uint64_t>(rttMs + 220ULL, 260ULL, 650ULL),
@@ -6282,14 +6282,13 @@ namespace
                 const uint64_t rtt = ctx->transport->GetLastRttMs();
                 const bool isRelay =
                     (ctx->transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
-                const uint64_t pStaleTimeoutMs = video::PFrameRepairTimeoutMs(rtt);
                 bool purged = false;
                 for (auto it = pending.begin(); it != pending.end();)
                 {
                     const auto& frame = it->second;
                     const uint64_t deadlineMs = frame.isKeyFrame && !isRelay
                         ? video::KeyframeRepairDeadlineMs(frame.createdMs, frame.lastChunkMs, frame.lastNackMs, rtt)
-                        : frame.createdMs + pStaleTimeoutMs;
+                        : video::PFrameRepairDeadlineMs(frame.createdMs, frame.lastChunkMs, frame.lastNackMs, rtt);
                     if (nowMs > deadlineMs)
                     {
                         if (it->second.isKeyFrame)
@@ -9580,14 +9579,13 @@ OSMIUM_API int32_t Osmium_RunClientSession(
                 lastStalePurgeMs = nowMs;
                 const uint64_t rtt = t->GetLastRttMs();
                 const bool isRelay = (t->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
-                const uint64_t pStaleTimeoutMs = std::clamp<uint64_t>(rtt * 3ULL + 100ULL, 150ULL, 650ULL);
                 bool purged = false;
                 for (auto it = pending.begin(); it != pending.end();)
                 {
                     const auto& frame = it->second;
                     const uint64_t deadlineMs = frame.isKeyFrame && !isRelay
                         ? video::KeyframeRepairDeadlineMs(frame.createdMs, frame.lastChunkMs, frame.lastNackMs, rtt)
-                        : frame.createdMs + pStaleTimeoutMs;
+                        : video::PFrameRepairDeadlineMs(frame.createdMs, frame.lastChunkMs, frame.lastNackMs, rtt);
                     if (nowMs > deadlineMs)
                     {
                         it = pending.erase(it);

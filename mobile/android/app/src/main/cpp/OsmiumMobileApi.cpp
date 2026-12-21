@@ -410,12 +410,9 @@ namespace
                     if (ctx->diagnostics.enabled.load(std::memory_order_relaxed))
                         ctx->diagnostics.keyframeNacks.fetch_add(1, std::memory_order_relaxed);
                     ctx->transport->SendEncrypted(osmium::proto::AppPacketType::VideoKeyChunkNack, &nack, nackBytes);
-                    if (firstAttempt)
-                    {
-                        ctx->activeKeyNackUntilMs.store(
-                            nowMs + std::clamp<uint64_t>(static_cast<uint64_t>(rttMs) + 220ULL, 260ULL, 650ULL),
-                            std::memory_order_relaxed);
-                    }
+                    ctx->activeKeyNackUntilMs.store(
+                        nowMs + std::clamp<uint64_t>(static_cast<uint64_t>(rttMs) + 220ULL, 260ULL, 650ULL),
+                        std::memory_order_relaxed);
                 }
             }
 

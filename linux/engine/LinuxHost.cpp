@@ -555,6 +555,7 @@ private:
         uint16_t height = 0;
         uint8_t colorFlags = 0;
         uint64_t captureTimeUs = 0;
+        uint64_t sentMs = 0;
         size_t maxChunkPayload = proto::kMaxWanVideoChunkPayload;
         uint16_t totalChunks = 0;
         uint32_t totalRetransmittedChunks = 0;
@@ -1468,12 +1469,19 @@ void Host::SendFrame(const AVPacket& source, uint64_t capturedAt, bool desktopPa
         cached.height = profile_.height;
         cached.colorFlags = header->colorFlags;
         cached.captureTimeUs = capturedAt;
+        cached.sentMs = MobileTransport::NowMillis();
         cached.maxChunkPayload = maxChunkPayload;
         cached.totalChunks = static_cast<uint16_t>(count);
         cached.totalRetransmittedChunks = 0;
         if (count >= 2) cached.data.assign(source.data, source.data + source.size);
         frameCache_.push_back(std::move(cached));
-        while (frameCache_.size() > 16) frameCache_.pop_front();
+        const uint64_t cacheNowMs = MobileTransport::NowMillis();
+        while (!frameCache_.empty() &&
+               (frameCache_.size() > 128 ||
+                (cacheNowMs > frameCache_.front().sentMs &&
+                 cacheNowMs - frameCache_.front().sentMs > 2500))) {
+            frameCache_.pop_front();
+        }
     }
     const int bitrateKbps = effectiveBitrateKbps_.load(std::memory_order_relaxed);
     const video::InitialLanFramePacer startup(lan, frameId, keyFrame, source.size, count);

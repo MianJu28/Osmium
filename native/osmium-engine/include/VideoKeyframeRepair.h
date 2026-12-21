@@ -51,4 +51,14 @@ namespace osmium::video
         const uint64_t progress = (std::max)(lastChunkMs, lastNackMs);
         return (std::clamp)(progress + grace, base, latest);
     }
+
+    inline uint64_t PFrameRepairDeadlineMs(uint64_t firstMs, uint64_t lastChunkMs,
+                                          uint64_t lastNackMs, uint64_t rttMs)
+    {
+        const uint64_t base = firstMs + PFrameRepairTimeoutMs(rttMs);
+        const uint64_t grace = (std::clamp)(rttMs + 100, uint64_t{150}, uint64_t{400});
+        const uint64_t latest = base + 300;
+        const uint64_t progress = (std::max)(lastChunkMs, lastNackMs);
+        return (std::clamp)(progress + grace, base, latest);
+    }
 }

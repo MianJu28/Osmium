@@ -340,7 +340,7 @@ namespace osmium::mobile
         // next IDR.
         outFirstAttempt = false;
 
-        for (auto it = m_Pending.rbegin(); it != m_Pending.rend(); ++it)
+        for (auto it = m_Pending.begin(); it != m_Pending.end(); ++it)
         {
             auto& pf = it->second;
             if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
@@ -372,14 +372,13 @@ namespace osmium::mobile
 
     bool VideoReassembler::PurgeStale(uint64_t nowMs, uint32_t rttMs)
     {
-        const uint64_t pTimeoutMs = video::PFrameRepairTimeoutMs(rttMs);
         bool purged = false;
         for (auto it = m_Pending.begin(); it != m_Pending.end();)
         {
             const auto& frame = it->second;
             const uint64_t deadlineMs = frame.isKeyFrame
                 ? video::KeyframeRepairDeadlineMs(frame.firstSeenMs, frame.lastChunkMs, frame.lastNackMs, rttMs)
-                : frame.firstSeenMs + pTimeoutMs;
+                : video::PFrameRepairDeadlineMs(frame.firstSeenMs, frame.lastChunkMs, frame.lastNackMs, rttMs);
             if (nowMs > deadlineMs)
             {
                 it = m_Pending.erase(it);
