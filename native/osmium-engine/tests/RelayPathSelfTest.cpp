@@ -185,10 +185,12 @@ int main()
     CheckHandoff();
     assert(RunProbe(0, true));
     assert(RunProbe(5, true));
-    assert(!RunProbe(6, true));
+    assert(RunProbe(6, true));
+    assert(!RunProbe(11, true));
     assert(!RunProbe(0, false));
     assert(RunProbe(1, true, true));
-    assert(!RunProbe(2, true, true));
+    assert(RunProbe(2, true, true));
+    assert(!RunProbe(3, true, true));
     assert(!RunProbe(0, false, true));
 
     osmium::relaypath::RelayCycleBudget cycles;

@@ -911,7 +911,7 @@ namespace
             uint32_t gateDropped = 0;
             const uint64_t rttMs = static_cast<uint64_t>(ctx->transport->GetRttMs());
             const uint64_t reorderGraceMs =
-                std::clamp<uint64_t>(rttMs / 2ULL + 25ULL, 25ULL, 140ULL);
+                std::clamp<uint64_t>(rttMs * 2ULL + 80ULL, 100ULL, 400ULL);
             const int waitMs = ctx->decoder.HasInFlightFrames() ? pendingPollMs : 30;
             {
                 std::unique_lock<std::mutex> lock(ctx->frameQueueMutex);

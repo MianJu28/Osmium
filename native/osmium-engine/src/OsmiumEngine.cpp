@@ -5991,20 +5991,21 @@ namespace
         }
         const bool lan = transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::LanIPv4);
         bool sentAny = false;
+        int sentCount = 0;
 
-        for (auto it = pending.rbegin(); it != pending.rend(); ++it)
+        for (auto it = pending.rbegin(); it != pending.rend() && sentCount < 2; ++it)
         {
             auto& pf = it->second;
-            if (!pf.isKeyFrame || pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
+            if (pf.totalChunks < 2 || pf.receivedCount >= pf.totalChunks) continue;
 
 
-            if (pf.nackAttempts >= 5) break;
+            if (pf.nackAttempts >= 5) continue;
             const uint64_t idleMs = (nowMs >= pf.lastChunkMs) ? (nowMs - pf.lastChunkMs) : 0ULL;
             const bool newerFrameArrived = (maxSeenFrameId > it->first);
             const auto [reorderTriggerMs, stallTriggerMs, nackRetryMs] = video::NackTiming(lan, it->first, rttMs);
             const bool ready = (newerFrameArrived && idleMs >= reorderTriggerMs) || (idleMs >= stallTriggerMs);
-            if (!ready) break;
-            if (pf.lastNackMs != 0 && nowMs >= pf.lastNackMs && (nowMs - pf.lastNackMs) < nackRetryMs) break;
+            if (!ready) continue;
+            if (pf.lastNackMs != 0 && nowMs >= pf.lastNackMs && (nowMs - pf.lastNackMs) < nackRetryMs) continue;
 
             proto::VideoKeyChunkNackPayload nack{};
             nack.frameId = it->first;
@@ -6035,8 +6036,8 @@ namespace
                         std::memory_order_relaxed);
                 }
                 sentAny = true;
+                ++sentCount;
             }
-            break;
         }
         return sentAny;
     }
@@ -6219,7 +6220,7 @@ namespace
                 const uint64_t rtt = ctx->transport->GetLastRttMs();
                 const bool isRelay =
                     (ctx->transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
-                const uint64_t pStaleTimeoutMs = std::clamp<uint64_t>(rtt * 3ULL + 100ULL, 150ULL, 650ULL);
+                const uint64_t pStaleTimeoutMs = video::PFrameRepairTimeoutMs(rtt);
                 bool purged = false;
                 for (auto it = pending.begin(); it != pending.end();)
                 {

@@ -635,13 +635,22 @@ namespace osmium::proto
 
     constexpr size_t kMaxVideoChunkPayload = 1240;
     constexpr size_t kMaxLanVideoChunkPayload = 1380;
-    constexpr size_t kMaxWanVideoChunkPayload = 1072;
-    constexpr size_t kMaxWanCongestedVideoChunkPayload = 912;
+    // The measured P2P WAN path MTU is ~1024 bytes (DF probes at 1048 bytes
+    // are dropped outright while 1024-byte packets pass). With the 40-byte
+    // encrypted frame header, the 28/36-byte video/FEC header and 48 bytes
+    // for IPv6/UDP, a 900-byte shard keeps both chunk and FEC datagrams below
+    // that MTU instead of relying on IP fragmentation, which this path drops.
+    constexpr size_t kMaxWanVideoChunkPayload = 900;
+    constexpr size_t kMaxWanCongestedVideoChunkPayload = 800;
     constexpr size_t kMaxRelayVideoChunkPayload = 16384;
     static_assert(kMaxWanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoChunkHeader) + 48 <= 1200,
                   "WAN video datagrams must fit the 1200-byte QUIC/cellular safe MTU");
     static_assert(kMaxWanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoFecHeader) + 48 <= 1200,
                   "WAN FEC parity datagrams must fit the 1200-byte QUIC/cellular safe MTU");
+    static_assert(kMaxWanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoChunkHeader) + 48 <= 1024,
+                  "WAN video datagrams must fit the 1024-byte measured P2P path MTU");
+    static_assert(kMaxWanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoFecHeader) + 48 <= 1024,
+                  "WAN FEC parity datagrams must fit the 1024-byte measured P2P path MTU");
     static_assert(kMaxWanCongestedVideoChunkPayload < kMaxWanVideoChunkPayload,
                   "Congested WAN chunk size must step down below default WAN chunk size");
     static_assert(kMaxLanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoFecHeader) + 28 <= 1500,

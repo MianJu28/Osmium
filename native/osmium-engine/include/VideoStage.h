@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <system_error>
@@ -18,8 +19,9 @@ namespace osmium::video
     class VideoStage
     {
     public:
-        explicit VideoStage(std::function<void(Job&)> consume, void (*initialize)() = nullptr)
-            : m_Consume(std::move(consume))
+        explicit VideoStage(std::function<void(Job&)> consume, void (*initialize)() = nullptr,
+                            std::size_t depth = 1)
+            : m_Consume(std::move(consume)), m_Depth(depth ? depth : 1)
         {
             try
             {
@@ -40,7 +42,8 @@ namespace osmium::video
                 std::lock_guard lock(m_Mutex);
                 m_Stopping = true;
             }
-            m_Ready.notify_one();
+            m_Ready.notify_all();
+            m_Idle.notify_all();
             m_Worker.join();
         }
 
@@ -49,13 +52,13 @@ namespace osmium::video
         void Wait()
         {
             std::unique_lock lock(m_Mutex);
-            m_Idle.wait(lock, [this] { return !m_Busy; });
+            m_Idle.wait(lock, [this] { return m_Queue.empty() && !m_Working; });
         }
 
         bool WaitFor(std::chrono::milliseconds timeout)
         {
             std::unique_lock lock(m_Mutex);
-            return m_Idle.wait_for(lock, timeout, [this] { return !m_Busy; });
+            return m_Idle.wait_for(lock, timeout, [this] { return m_Queue.empty() && !m_Working; });
         }
 
         void Submit(Job&& job)
@@ -67,9 +70,11 @@ namespace osmium::video
             }
             {
                 std::unique_lock lock(m_Mutex);
-                m_Idle.wait(lock, [this] { return !m_Busy; });
-                m_Job = std::move(job);
-                m_Busy = true;
+                m_Idle.wait(lock, [this] {
+                    return m_Stopping || m_Queue.size() + (m_Working ? 1 : 0) < m_Depth;
+                });
+                if (m_Stopping) return;
+                m_Queue.push_back(std::move(job));
             }
             m_Ready.notify_one();
         }
@@ -80,14 +85,16 @@ namespace osmium::video
             std::unique_lock lock(m_Mutex);
             for (;;)
             {
-                m_Ready.wait(lock, [this] { return m_Busy || m_Stopping; });
-                if (!m_Busy) return;
+                m_Ready.wait(lock, [this] { return !m_Queue.empty() || m_Stopping; });
+                if (m_Queue.empty()) return;
+                Job job = std::move(m_Queue.front());
+                m_Queue.pop_front();
+                m_Working = true;
                 lock.unlock();
-                m_Consume(m_Job);
-                m_Job = Job{};
+                m_Consume(job);
                 lock.lock();
-                m_Busy = false;
-                m_Idle.notify_one();
+                m_Working = false;
+                m_Idle.notify_all();
             }
         }
 
@@ -95,9 +102,10 @@ namespace osmium::video
         std::mutex m_Mutex;
         std::condition_variable m_Ready;
         std::condition_variable m_Idle;
-        Job m_Job{};
+        std::deque<Job> m_Queue;
+        std::size_t m_Depth = 1;
         bool m_Stopping = false;
-        bool m_Busy = false;
+        bool m_Working = false;
         std::thread m_Worker;
     };
 

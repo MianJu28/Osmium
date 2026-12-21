@@ -34,6 +34,13 @@ namespace osmium::video
         return (std::clamp)(rttMs * 4 + 350, uint64_t{500}, uint64_t{1400});
     }
 
+    // A P frame gets up to 5 NACK rounds; keep it around long enough for the
+    // last retry to come back instead of purging it while a repair is in flight.
+    inline uint64_t PFrameRepairTimeoutMs(uint64_t rttMs)
+    {
+        return (std::clamp)(rttMs * 6 + 400, uint64_t{600}, uint64_t{2000});
+    }
+
     inline uint64_t KeyframeRepairDeadlineMs(uint64_t firstMs, uint64_t lastChunkMs,
                                             uint64_t lastNackMs, uint64_t rttMs)
     {

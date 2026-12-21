@@ -98,13 +98,52 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @superScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Super Screen'**
   String get superScreen;
+
+  /// No description provided for @superScreenStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Super Screen'**
   String get superScreenStart;
+
+  /// No description provided for @superScreenAdjust.
+  ///
+  /// In en, this message translates to:
+  /// **'Adjust Super Screen'**
   String get superScreenAdjust;
+
+  /// No description provided for @superScreenExit.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit Super Screen'**
   String get superScreenExit;
+
+  /// No description provided for @superScreenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the virtual display stays on. The remote PC screens may briefly light up when changing modes. Exiting or disconnecting restores the layout. Same account only. Choose 30-240 Hz, up to 144 Hz at 4K.'**
   String get superScreenHint;
+
+  /// No description provided for @superScreenLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'This screen'**
   String get superScreenLocal;
+
+  /// No description provided for @superScreenPreset.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a preset or customize below'**
   String get superScreenPreset;
+
+  /// No description provided for @superScreenInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter even sizes from 320 to 3840 px, up to 2160 on the short side. Use 30-240 Hz within the 4K 144 Hz pixel rate.'**
   String get superScreenInvalid;
 
   /// No description provided for @aBXYFaceSwapActive.

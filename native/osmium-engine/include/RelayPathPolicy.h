@@ -110,10 +110,12 @@ namespace osmium::relaypath
             peerPassed |= peerReady;
         }
 
+        // Direct paths carry FEC and adaptive bitrate, so accept up to 10%
+        // loss per window instead of requiring a nearly lossless path.
         bool Passed() const
         {
             return endSeen && std::all_of(counts.begin(), counts.begin() + windows,
-                [&](uint16_t count) { return count * 100 >= windowSize * 95; });
+                [&](uint16_t count) { return count * 100 >= windowSize * 90; });
         }
 
         const uint16_t windowSize;

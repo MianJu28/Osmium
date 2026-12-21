@@ -2,6 +2,7 @@
 
 #include "OsmiumFec.h"
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -58,10 +59,57 @@ namespace osmium::video
                 return {lan ? 2 : 5, 1};
             }
             if (lan) return {std::clamp(10 + loss * 2 / 10, 10, 40), 1};
-            if (keyFrame) return {std::clamp(20 + loss * 25 / 100, 20, 45), 2};
-            if (congestion >= 2) return {std::clamp(12 + loss * 8 / 100, 12, 20), 1};
-            if (congestion == 1) return {std::clamp(15 + loss * 10 / 100, 15, 25), 1};
-            return {std::clamp(15 + loss * 2 / 10, 15, 35), loss >= 15 ? 2 : 1};
+            // On WAN the feedback is the loss the FEC has to repair. The ping
+            // loss field is 6 bits of 2 permille, so a saturated reading means
+            // "at least 12.6%": size protection for a worse path instead of
+            // silently under-covering it. Parity comes from the binomial tail
+            // for the block's data shard count, targeting 0.1% residual frame
+            // loss: a small P frame needs proportionally more parity than a
+            // large key frame, and a fixed ratio either under-covers P frames
+            // (IDR storm) or wastes bandwidth on key frames.
+            const int effectiveLoss = loss >= 120 ? std::max(loss, 300) : loss;
+            const int blockData = BlockDataShards(chunks);
+            const int required = RequiredParityPercent(blockData, effectiveLoss);
+            if (keyFrame) return {std::clamp(std::max(20, required), 20, 100), 2};
+            if (congestion >= 2) return {std::clamp(std::max(18, required), 18, 100), 1};
+            if (congestion == 1) return {std::clamp(std::max(18, required), 18, 140), 1};
+            return {std::clamp(std::max(15, required), 15, 200), loss >= 15 ? 2 : 1};
+        }
+
+        static int BlockDataShards(size_t chunks)
+        {
+            if (!chunks) return 0;
+            constexpr size_t maxData = 120;
+            const size_t blocks = (chunks + maxData - 1) / maxData;
+            return static_cast<int>((chunks + blocks - 1) / blocks);
+        }
+
+        static double BinomialTail(int n, int m, double p)
+        {
+            const double q = 1.0 - p;
+            double term = std::pow(q, n);
+            for (int i = 0; i <= m && i < n; ++i)
+                term *= static_cast<double>(n - i) / (i + 1) * p / q;
+            double tail = 0.0;
+            for (int i = m + 1; i <= n; ++i)
+            {
+                tail += term;
+                term *= static_cast<double>(n - i) / (i + 1) * p / q;
+            }
+            return tail;
+        }
+
+        static int RequiredParityPercent(int blockData, int lossPermille)
+        {
+            if (blockData <= 0 || lossPermille <= 0) return 0;
+            const double p = std::min(0.5, lossPermille / 1000.0);
+            constexpr double kTargetResidual = 0.001;
+            for (int m = 1; m <= blockData * 2; ++m)
+            {
+                if (BinomialTail(blockData + m, m, p) <= kTargetResidual)
+                    return (m * 100 + blockData - 1) / blockData;
+            }
+            return 200;
         }
 
     private:

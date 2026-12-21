@@ -17,7 +17,7 @@ namespace osmium
 
     constexpr std::uint64_t VideoReorderWaitMs(bool orderedRelay, std::uint64_t rttMs)
     {
-        return orderedRelay ? 0 : std::clamp<std::uint64_t>(rttMs / 2 + 25, 25, 140);
+        return orderedRelay ? 0 : std::clamp<std::uint64_t>(rttMs * 2 + 80, 100, 400);
     }
 
     
