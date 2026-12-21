@@ -5983,7 +5983,8 @@ namespace
         uint64_t nowMs,
         uint64_t rttMs,
         std::atomic<uint32_t>* nackSentCounter = nullptr,
-        std::atomic<uint64_t>* activeKeyNackUntilMs = nullptr)
+        std::atomic<uint64_t>* activeKeyNackUntilMs = nullptr,
+        uint64_t nackSuppressCapMs = 0)
     {
         if (!transport ||
             transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
@@ -6035,9 +6036,13 @@ namespace
 
                 if (activeKeyNackUntilMs)
                 {
-                    activeKeyNackUntilMs->store(
-                        nowMs + std::clamp<uint64_t>(rttMs + 220ULL, 260ULL, 650ULL),
-                        std::memory_order_relaxed);
+                    const uint64_t proposed =
+                        nowMs + std::clamp<uint64_t>(rttMs + 220ULL, 260ULL, 650ULL);
+                    // Never let repeated NACKs push the IDR suppression past a
+                    // hard cap, otherwise severe loss starves IDR forever.
+                    const uint64_t capped =
+                        nackSuppressCapMs ? (std::min)(proposed, nackSuppressCapMs) : proposed;
+                    activeKeyNackUntilMs->store(capped, std::memory_order_relaxed);
                 }
                 sentAny = true;
                 ++sentCount;
@@ -6307,6 +6312,7 @@ namespace
         uint64_t lastFrameResendSentMs = 0;
         uint64_t frameResendFirstMs = 0;
         uint64_t resendHoldUntilMs = 0;
+        uint64_t nackSuppressCapMs = 0;
         uint32_t resendFrameId = 0;
         uint32_t rejectedResendFrameId = 0;
         uint64_t lastStaleKeyLogMs = 0;
@@ -6386,7 +6392,8 @@ namespace
                     nowMs,
                     ctx->transport->GetLastRttMs(),
                     &ctx->keyNackSent,
-                    &ctx->activeKeyNackUntilMs);
+                    &ctx->activeKeyNackUntilMs,
+                    nackSuppressCapMs);
             }
             if (nowMs - lastFrameResendCheckMs >= 80ULL)
             {
@@ -6412,6 +6419,7 @@ namespace
                         resendFrameId = missingFrameId;
                         frameResendFirstMs = nowMs;
                         resendHoldUntilMs = nowMs + kMaxFrameResendWindowMs;
+                        nackSuppressCapMs = nowMs + kMaxFrameResendWindowMs;
                         lastFrameResendSentMs = 0;
                     }
                     if (nowMs >= frameResendFirstMs + 60ULL &&
@@ -6421,10 +6429,12 @@ namespace
                     {
                         lastFrameResendSentMs = nowMs;
                         SendFrameResendRequest(ctx->transport, missingFrameId);
-                        ctx->activeKeyNackUntilMs.store(
+                        const uint64_t proposed =
                             nowMs + std::clamp<uint64_t>(
                                         static_cast<uint64_t>(ctx->transport->GetLastRttMs()) + 220ULL,
-                                        260ULL, 650ULL),
+                                        260ULL, 650ULL);
+                        ctx->activeKeyNackUntilMs.store(
+                            nackSuppressCapMs ? (std::min)(proposed, nackSuppressCapMs) : proposed,
                             std::memory_order_relaxed);
                     }
                 }
