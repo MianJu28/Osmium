@@ -78,7 +78,8 @@ namespace osmium::proto
         P2pUpgradeControl = 0x51,
         P2pPathProbe = 0x52,
         ControlSuperScreen = 0x53,
-        ClientVideoStats = 0x54
+        ClientVideoStats = 0x54,
+        VideoFrameResend = 0x55
     };
 
     enum class VideoCodecId : uint8_t
@@ -265,6 +266,15 @@ namespace osmium::proto
     };
 
     constexpr size_t kVideoKeyChunkNackHeaderSize = sizeof(AppPacketHeader) + 8;
+
+    // Ask the host to resend a cached whole frame when the client saw a frame
+    // id gap but never received any chunk of that frame (so it cannot build a
+    // normal per-chunk NACK mask).
+    struct VideoFrameResendPayload
+    {
+        AppPacketHeader hdr;
+        uint32_t frameId;
+    };
 
 
     struct VideoFecHeader

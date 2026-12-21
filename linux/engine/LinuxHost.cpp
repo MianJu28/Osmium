@@ -1711,6 +1711,36 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
         }
         return;
     }
+    case Type::VideoFrameResend: {
+        bool queued = false;
+        if (packet.size() >= sizeof(proto::VideoFrameResendPayload)) {
+            const auto* resend = reinterpret_cast<const proto::VideoFrameResendPayload*>(packet.data());
+            PendingKeyNackRequest req;
+            req.frameId = resend->frameId;
+            std::lock_guard lock(keyNackMutex_);
+            const auto it = std::find_if(frameCache_.begin(), frameCache_.end(),
+                [&](const CachedKeyFrame& f) {
+                    return f.frameId == req.frameId && f.totalChunks > 0 && !f.data.empty();
+                });
+            if (it != frameCache_.end()) {
+                const uint16_t count =
+                    std::min<uint16_t>(it->totalChunks, proto::kMaxNackChunksPerPacket);
+                req.chunkIndices.reserve(count);
+                for (uint16_t ci = 0; ci < count; ++ci) req.chunkIndices.push_back(ci);
+                if (pendingKeyNacks_.size() >= 8) pendingKeyNacks_.pop_front();
+                pendingKeyNacks_.push_back(std::move(req));
+                queued = true;
+            }
+        }
+        if (!queued) {
+            if (const auto now = MobileTransport::NowMillis(); now - lastKeyRequest_ >= 250) {
+                lastKeyRequest_ = now;
+                keyNackCount_.fetch_add(1, std::memory_order_relaxed);
+                forceKey_.store(true);
+            }
+        }
+        return;
+    }
     case Type::ClientVideoStats:
         if (const auto* report = Packet<proto::ClientVideoStatsPayload>(packet)) {
             std::lock_guard lock(clientVideoStatsMutex_);
