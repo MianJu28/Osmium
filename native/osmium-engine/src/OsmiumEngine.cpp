@@ -7392,7 +7392,12 @@ namespace
                         decMs,
                         videoFailure,
                         output,
-                        queuedAfterPop > 0 && (headIsKey || headFrameId == nextFrame.frameId + 1U),
+                        // Only enter catch-up presentation for a real backlog.
+                        // A single queued frame is normal reordering; treating it
+                        // as catch-up makes every present use DO_NOT_WAIT and
+                        // defer, which drops the rendered frame rate after a
+                        // loss episode even though decoding keeps up.
+                        queuedAfterPop >= 3 && (headIsKey || headFrameId == nextFrame.frameId + 1U),
                         nextFrame.frameId);
 
                     const auto processEndUs = NowMicros();
