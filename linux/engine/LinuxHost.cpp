@@ -534,6 +534,8 @@ private:
     uint64_t lastFeedbackMs_ = 0;
     uint64_t lastCongestionCutMs_ = 0;
     uint64_t cleanSinceMs_ = 0;
+    int lastCongestionKbps_ = 0;
+    uint64_t lastCongestionAtMs_ = 0;
     uint64_t lastProbeTrafficMs_ = 0;
     uint32_t highRttSevereStreak_ = 0;
     uint32_t highRttMildStreak_ = 0;
@@ -910,6 +912,8 @@ void Host::RunVideo() {
             lastFeedbackMs_ = 0;
             lastCongestionCutMs_ = 0;
             cleanSinceMs_ = 0;
+            lastCongestionKbps_ = 0;
+            lastCongestionAtMs_ = 0;
             lastProbeTrafficMs_ = 0;
             highRttSevereStreak_ = 0;
             highRttMildStreak_ = 0;
@@ -1267,6 +1271,8 @@ void Host::UpdateAdaptiveBitrate(int baseBitrateKbps) {
         const int rollback = bitrateProbe_.Interrupt(now, current);
         cleanSinceMs_ = 0;
         level = 2;
+        lastCongestionKbps_ = current;
+        lastCongestionAtMs_ = now;
         const bool wanLossCut = wanP2p && !wanDelaySevere;
         const uint64_t severeCutGapMs = wanLossCut ? 1000ULL : 800ULL;
         if (lastCongestionCutMs_ == 0 || now - lastCongestionCutMs_ >= severeCutGapMs) {
@@ -1288,6 +1294,10 @@ void Host::UpdateAdaptiveBitrate(int baseBitrateKbps) {
         const int rollback = bitrateProbe_.Interrupt(now, current);
         cleanSinceMs_ = 0;
         level = 1;
+        if (lastCongestionKbps_ == 0 || current > lastCongestionKbps_) {
+            lastCongestionKbps_ = current;
+            lastCongestionAtMs_ = now;
+        }
         // On WAN, 2-10% loss without queue growth only holds the bitrate.
         const bool mildCuts = relay ? true : wanDelayMild || (!wanP2p && lossPermille >= 20U);
         if (mildCuts && (lastCongestionCutMs_ == 0 || now - lastCongestionCutMs_ >= 1200ULL)) {
@@ -1309,8 +1319,17 @@ void Host::UpdateAdaptiveBitrate(int baseBitrateKbps) {
         const uint32_t probeLoss = wanP2p ? wanLossPermille : lossPermille;
         const auto path = relay ? video::BitrateProbePath::Relay :
             (lan ? video::BitrateProbePath::Lan : video::BitrateProbePath::Wan);
+        int probeCeiling = baseBitrateKbps;
+        // After a congestion episode, do not probe straight back to the rate
+        // that just failed. Hold just below it for a while; the path has to
+        // stay clean before we are allowed to push higher. This is the main
+        // trigger for the burst-loss -> path-switch cycle at high frame rates.
+        if (wanP2p && request_.desiredFps > 60 && lastCongestionKbps_ > 0 &&
+            now - lastCongestionAtMs_ < 20000ULL) {
+            probeCeiling = (std::min)(probeCeiling, lastCongestionKbps_ * 90 / 100);
+        }
         next = bitrateProbe_.Observe(now, rttMs, probeLoss, offeredVideoKbps,
-            current, current, baseBitrateKbps, false, false, path,
+            current, current, probeCeiling, false, false, path,
             request_.desiredFps > 60 && hadUpdates);
     }
 
@@ -1514,23 +1533,16 @@ void Host::SendFrame(const AVPacket& source, uint64_t capturedAt, bool desktopPa
         // the WAN pacer for the full key frame duration.
         wanRateKbps = std::max<uint64_t>(wanRateKbps, static_cast<uint64_t>(bitrateKbps) * 4);
     }
-    for (size_t i = 0; i < count; ++i) {
-        startup.Wait(i);
-        if (Stopping()) return;
-        if (transport.GetRoute() != route) { forceKey_.store(true); return; }
-        header->chunkIndex = static_cast<uint16_t>(i);
-        const size_t offset = i * maxChunkPayload;
-        const auto bytes = std::min(maxChunkPayload, static_cast<size_t>(source.size) - offset);
-        if (paceWan) PaceWanPacket(sizeof(proto::VideoChunkHeader) + bytes, wanRateKbps, ipv6);
-        std::memcpy(packet.data() + sizeof(*header), source.data + offset, bytes);
-        if (!transport.SendEncrypted(Type::VideoChunk, packet.data(), sizeof(*header) + bytes)) {
-            if (header->isKeyFrame) forceKey_.store(true);
-            return;
-        }
-    }
-    size_t pi = 0;
-    for (const auto& blk : fecPlan_.blocks) {
-        for (uint8_t j = 0; j < blk.parityCount && pi < parityTotal; ++j, ++pi) {
+    // Send FEC parity interleaved with its data block instead of appending all
+    // parity after all data. A burst loss then hits a data shard and its
+    // parity at different times, so the parity still arrives while the client
+    // is repairing that block. This matters most for large key frames on a
+    // lossy path, where the old data-then-parity layout let one burst wipe out
+    // a whole block together with its recovery shards.
+    size_t parityBase = 0;
+    size_t blockIdx = 0;
+    auto sendParityBlock = [&](const video::VideoFecPlan::Block& blk, size_t base) {
+        for (uint8_t j = 0; j < blk.parityCount && base + j < parityTotal; ++j) {
             if (Stopping()) return;
             if (transport.GetRoute() != route) { forceKey_.store(true); return; }
             const size_t shardBytes = fecPlan_.shardBytes;
@@ -1553,9 +1565,38 @@ void Host::SendFrame(const AVPacket& source, uint64_t capturedAt, bool desktopPa
             fh->shardBytes = static_cast<uint16_t>(shardBytes);
             fh->frameBytes = static_cast<uint32_t>(source.size);
             fh->captureTimeUs = capturedAt;
-            std::memcpy(fecPacket.data() + sizeof(*fh), fecPlan_.parity.data() + pi * shardBytes, shardBytes);
+            std::memcpy(fecPacket.data() + sizeof(*fh), fecPlan_.parity.data() + (base + j) * shardBytes, shardBytes);
             transport.SendEncrypted(Type::VideoFecChunk, fecPacket.data(), sizeof(*fh) + shardBytes);
         }
+    };
+    for (size_t i = 0; i < count; ++i) {
+        startup.Wait(i);
+        if (Stopping()) return;
+        if (transport.GetRoute() != route) { forceKey_.store(true); return; }
+        header->chunkIndex = static_cast<uint16_t>(i);
+        const size_t offset = i * maxChunkPayload;
+        const auto bytes = std::min(maxChunkPayload, static_cast<size_t>(source.size) - offset);
+        if (paceWan) PaceWanPacket(sizeof(proto::VideoChunkHeader) + bytes, wanRateKbps, ipv6);
+        std::memcpy(packet.data() + sizeof(*header), source.data + offset, bytes);
+        if (!transport.SendEncrypted(Type::VideoChunk, packet.data(), sizeof(*header) + bytes)) {
+            if (header->isKeyFrame) forceKey_.store(true);
+            return;
+        }
+        // After the last data shard of a block, send that block's parity now.
+        while (blockIdx < fecPlan_.blocks.size()) {
+            const auto& blk = fecPlan_.blocks[blockIdx];
+            const size_t lastData = static_cast<size_t>(blk.start) + blk.dataCount - 1;
+            if (lastData != i) break;
+            sendParityBlock(blk, parityBase);
+            parityBase += blk.parityCount;
+            ++blockIdx;
+        }
+    }
+    // Flush any remaining parity (e.g. if a block's last data shard was beyond
+    // the sent range) to keep the byte accounting exact.
+    for (; blockIdx < fecPlan_.blocks.size(); ++blockIdx) {
+        sendParityBlock(fecPlan_.blocks[blockIdx], parityBase);
+        parityBase += fecPlan_.blocks[blockIdx].parityCount;
     }
     videoTrafficBytes_.fetch_add(static_cast<uint64_t>(source.size) +
         static_cast<uint64_t>(parityTotal) * fecPlan_.shardBytes, std::memory_order_relaxed);
