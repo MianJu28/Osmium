@@ -1271,8 +1271,13 @@ void Host::UpdateAdaptiveBitrate(int baseBitrateKbps) {
         const int rollback = bitrateProbe_.Interrupt(now, current);
         cleanSinceMs_ = 0;
         level = 2;
-        lastCongestionKbps_ = current;
-        lastCongestionAtMs_ = now;
+        // Remember the highest rate that triggered this congestion episode,
+        // not the progressively cut values. Otherwise the soft ceiling ends up
+        // pinned to the already-reduced rate and loses its meaning.
+        if (lastCongestionKbps_ == 0 || current > lastCongestionKbps_) {
+            lastCongestionKbps_ = current;
+            lastCongestionAtMs_ = now;
+        }
         const bool wanLossCut = wanP2p && !wanDelaySevere;
         const uint64_t severeCutGapMs = wanLossCut ? 1000ULL : 800ULL;
         if (lastCongestionCutMs_ == 0 || now - lastCongestionCutMs_ >= severeCutGapMs) {
@@ -1325,8 +1330,8 @@ void Host::UpdateAdaptiveBitrate(int baseBitrateKbps) {
         // stay clean before we are allowed to push higher. This is the main
         // trigger for the burst-loss -> path-switch cycle at high frame rates.
         if (wanP2p && request_.desiredFps > 60 && lastCongestionKbps_ > 0 &&
-            now - lastCongestionAtMs_ < 20000ULL) {
-            probeCeiling = (std::min)(probeCeiling, lastCongestionKbps_ * 90 / 100);
+            now - lastCongestionAtMs_ < 45000ULL) {
+            probeCeiling = (std::min)(probeCeiling, lastCongestionKbps_ * 85 / 100);
         }
         next = bitrateProbe_.Observe(now, rttMs, probeLoss, offeredVideoKbps,
             current, current, probeCeiling, false, false, path,
