@@ -213,50 +213,54 @@ int main()
 
     constexpr uint64_t promotedAt = 1000;
     using osmium::relaypath::DirectUnreachable;
-    assert(!DirectUnreachable(6499, promotedAt));
-    assert(DirectUnreachable(6500, promotedAt));
-    assert(!DirectUnreachable(6500, 6400));
+    assert(!DirectUnreachable(8999, promotedAt));
+    assert(DirectUnreachable(9000, promotedAt));
+    assert(!DirectUnreachable(9000, 8900));
 
     using osmium::relaypath::SevereDirectLoss;
     assert(!SevereDirectLoss(3000, 2990, 0, 200, false, false));
-    assert(!SevereDirectLoss(3000, 2990, 4800, 5, false, true));
-    assert(!SevereDirectLoss(3000, 2990, 4800, 6, false, false));
-    assert(SevereDirectLoss(3000, 2990, 4800, 6, false, true));
+    assert(!SevereDirectLoss(3000, 2990, 4800, 15, false, true));
+    assert(!SevereDirectLoss(3000, 2990, 4800, 39, false, false)); // needs 40 samples when not stalled
+    assert(SevereDirectLoss(3000, 2990, 4800, 16, false, true));
     assert(!SevereDirectLoss(3000, 1200, 4800, 50, false, false));
-    assert(!SevereDirectLoss(3000, 2990, 1800, 50, false, false));
-    assert(SevereDirectLoss(3000, 2990, 1800, 50, true, false));
+    assert(!SevereDirectLoss(3000, 2990, 3400, 50, false, false)); // ipv4 needs >=35%
+    assert(!SevereDirectLoss(3000, 2990, 1800, 50, true, false));  // ipv6 needs >=25%
+    assert(SevereDirectLoss(3000, 2990, 2600, 50, true, false));
 
     osmium::relaypath::DirectHealth loss;
-    assert(!loss.ShouldReturn(3000, promotedAt, 3000, 3000, 1500, false));
-    assert(!loss.ShouldReturn(13000, promotedAt, 13000, 13000, 1500, false));
-    assert(!loss.ShouldReturn(14000, promotedAt, 14000, 14000, 1500, true));
-    assert(!loss.ShouldReturn(23999, promotedAt, 23999, 23999, 1500, true));
-    assert(!loss.ShouldReturn(24000, promotedAt, 24000, 21000, 1500, true));
-    assert(loss.ShouldReturn(24000, promotedAt, 24000, 23900, 1500, true));
+    assert(!loss.ShouldReturn(3000, promotedAt, 3000, 3000, 2500, false));
+    assert(!loss.ShouldReturn(13000, promotedAt, 13000, 13000, 2500, false));
+    assert(!loss.ShouldReturn(14000, promotedAt, 14000, 14000, 2500, true));
+    assert(!loss.ShouldReturn(23999, promotedAt, 23999, 23999, 2500, true));
+    assert(!loss.ShouldReturn(33999, promotedAt, 33999, 30999, 2500, true));
+    assert(loss.ShouldReturn(34000, promotedAt, 34000, 33900, 2500, true));
     assert(!loss.ShouldReturn(24100, promotedAt, 24100, 24100, 100, true));
 
     osmium::relaypath::DirectHealth noMedia;
-    assert(!noMedia.ShouldReturn(6499, promotedAt, promotedAt, 6399, 0, false));
-    assert(!noMedia.ShouldReturn(6500, promotedAt, promotedAt, 0, 0, false));
-    assert(noMedia.ShouldReturn(6500, promotedAt, promotedAt, 6400, 0, false));
-    assert(noMedia.ShouldReturn(6500, promotedAt, 0, 6400, 0, false));
-    assert(!noMedia.ShouldReturn(6600, promotedAt, 6500, 6500, 0, false));
+    assert(!noMedia.ShouldReturn(8999, promotedAt, promotedAt, 8899, 0, false));
+    assert(!noMedia.ShouldReturn(9000, promotedAt, promotedAt, 0, 0, false));
+    assert(noMedia.ShouldReturn(9000, promotedAt, promotedAt, 8900, 0, false));
+    assert(noMedia.ShouldReturn(9000, promotedAt, 0, 8900, 0, false));
+    assert(!noMedia.ShouldReturn(9100, promotedAt, 9000, 9000, 0, false));
 
     osmium::relaypath::DirectHealth afterSwitch{2000};
-    assert(!afterSwitch.ShouldReturn(4600, 3000, 4600, 4600, 1500, true));
-    assert(!afterSwitch.ShouldReturn(12000, 3000, 12000, 12000, 1500, true));
+    assert(!afterSwitch.ShouldReturn(4600, 3000, 4600, 4600, 2500, true));
+    assert(!afterSwitch.ShouldReturn(23000, 3000, 23000, 23000, 2500, true));
 
     osmium::relaypath::DirectHealth reassembly;
     assert(!reassembly.ShouldReturn(3000, promotedAt, 3000, 3000, 0, true));
-    assert(!reassembly.ShouldReturn(15000, promotedAt, 15000, 14900, 0, true));
+    assert(!reassembly.ShouldReturn(21000, promotedAt, 21000, 20900, 0, true));
 
     osmium::relaypath::MediaPathHealth live;
     assert(live.Update(3000, 2990, 0, 21) == 0);
-    assert(live.Update(3200, 3190, 7309, 21) == 3200);
-    assert(live.Update(6000, 5990, 5900, 21) == 3200);
+    assert(live.Update(3200, 3190, 7309, 21) == 0);      // 2s hysteresis
+    assert(live.Update(5200, 5190, 7309, 21) == 3200);
+    assert(live.Update(6000, 5990, 5900, 21) == 3200);  // 59% still poor, persists
     assert(live.Update(6300, 6290, 0, 21) == 0);
     assert(live.Update(7000, 5000, 0, 21) == 5000);
     assert(live.Update(7020, 7010, 0, 21) == 0);
     assert(live.Update(7400, 7390, 0, 330) == 0);
-    assert(live.Update(7500, 7490, 320, 330) == 7500);
+    assert(live.Update(7500, 7490, 320, 330) == 0);      // 3.2% + high rtt below new bar
+    assert(live.Update(7500, 7490, 1300, 330) == 0);     // hysteresis
+    assert(live.Update(9500, 9490, 1300, 330) == 7500);
 }

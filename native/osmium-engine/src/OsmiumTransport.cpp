@@ -4460,7 +4460,7 @@ namespace osmium
         const auto alternateRx = m_DirectStandbyRxMs.load(std::memory_order_relaxed);
         const auto badSince = m_DirectBadSince.load(std::memory_order_acquire);
         if (UsesPersistentRoutes() && alternateRx != 0 && now < alternateRx + relaypath::kStandbyFreshMs &&
-            badSince != 0 && now < badSince + 3200) return;
+            badSince != 0 && now < badSince + 8000) return;
 
         TryReturnToRelay();
     }
@@ -4971,8 +4971,15 @@ namespace osmium
                 };
                 m_UpgradeCv.wait_for(lock, std::chrono::milliseconds(waitMs), [&]
                 {
-                    return stopped() || m_ResumeProbeNow || (!fromRelay && firstOnRoute &&
-                        m_DirectBadSince.load(std::memory_order_acquire) != 0);
+                    // A high-loss sample must not immediately restart a P2P
+                    // probe while the direct path is still carrying media.
+                    // Give the path a cooldown after each switch so short loss
+                    // bursts cannot trigger repeated rebuilds.
+                    const bool badDirect = !fromRelay && firstOnRoute &&
+                        m_DirectBadSince.load(std::memory_order_acquire) != 0 &&
+                        m_DirectPathChangedAt.load(std::memory_order_acquire) != 0 &&
+                        NowMillis() >= m_DirectPathChangedAt.load(std::memory_order_acquire) + 5000;
+                    return stopped() || m_ResumeProbeNow || badDirect;
                 });
                 m_ResumeProbeNow = false;
                 if (stopped())
