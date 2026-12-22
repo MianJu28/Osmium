@@ -1327,9 +1327,10 @@ void Host::UpdateAdaptiveBitrate(int baseBitrateKbps) {
         int probeCeiling = baseBitrateKbps;
         // After a congestion episode, do not probe straight back to the rate
         // that just failed. Hold just below it for a while; the path has to
-        // stay clean before we are allowed to push higher. This is the main
-        // trigger for the burst-loss -> path-switch cycle at high frame rates.
-        if (wanP2p && request_.desiredFps > 60 && lastCongestionKbps_ > 0 &&
+        // stay clean before we are allowed to push higher. This applies at
+        // 60fps too: on a lossy WAN the probe/cut oscillation itself causes
+        // client decode stalls and queue drops.
+        if (wanP2p && lastCongestionKbps_ > 0 &&
             now - lastCongestionAtMs_ < 45000ULL) {
             probeCeiling = (std::min)(probeCeiling, lastCongestionKbps_ * 85 / 100);
         }
