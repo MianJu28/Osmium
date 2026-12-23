@@ -3784,7 +3784,7 @@ namespace osmium::mobile
         const auto alternateRx = m_DirectStandbyRxMs.load(std::memory_order_relaxed);
         const auto badSince = m_DirectBadSince.load(std::memory_order_acquire);
         if (UsesPersistentRoutes() && alternateRx != 0 && now < alternateRx + relaypath::kStandbyFreshMs &&
-            badSince != 0 && now < badSince + 3200) return;
+            badSince != 0 && now < badSince + 8000) return;
 
         const auto epoch = m_RelayEpoch.load(std::memory_order_acquire);
         if (SendUpgradeControl(proto::P2pUpgradeOp::ReturnToRelay, epoch, m_SessionToken, "", true,
@@ -4201,8 +4201,11 @@ namespace osmium::mobile
                     if (ipv4Standby && fromRoute == static_cast<int32_t>(TransportRoute::PublicIPv6) &&
                         m_Ipv4StandbyProbeUrgent) return true;
 #endif
-                    return stopped() || m_ResumeProbeNow || (!fromRelay && firstOnRoute &&
-                        m_DirectBadSince.load(std::memory_order_acquire) != 0);
+                    const bool badDirect = !fromRelay && firstOnRoute &&
+                        m_DirectBadSince.load(std::memory_order_acquire) != 0 &&
+                        m_DirectPathChangedAt.load(std::memory_order_acquire) != 0 &&
+                        NowMillis() >= m_DirectPathChangedAt.load(std::memory_order_acquire) + 5000;
+                    return stopped() || m_ResumeProbeNow || badDirect;
                 });
                 m_ResumeProbeNow = false;
                 if (stopped())

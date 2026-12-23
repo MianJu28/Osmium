@@ -21,9 +21,9 @@ namespace osmium::relaypath
     constexpr uint64_t kStandbyFreshMs = 3000;
     constexpr uint64_t kDirectStandbyKeepaliveMs = 900;
     constexpr uint64_t kIdleDirectKeepaliveMs = 1000;
-    constexpr uint64_t kDirectUnreachableMs = 5500;
-    constexpr uint64_t kDirectVideoLossMs = 10000;
-    constexpr uint64_t kVideoRecoverySilenceMs = 2500;
+    constexpr uint64_t kDirectUnreachableMs = 8000;
+    constexpr uint64_t kDirectVideoLossMs = 20000;
+    constexpr uint64_t kVideoRecoverySilenceMs = 4000;
     constexpr uint64_t kVideoRecoveryLossMs = 2000;
     constexpr uint64_t kVerifiedIpv4StandbyGraceMs = 750;
     constexpr unsigned kMaxRelayCycles = 6;
@@ -47,8 +47,12 @@ namespace osmium::relaypath
     inline bool SevereDirectLoss(uint64_t now, uint64_t lastSample, uint32_t lossX100,
                                  uint64_t receivedSamples, bool ipv6, bool videoAssemblyStalled)
     {
-        return lossX100 >= (ipv6 ? 1500U : 2500U) &&
-            HasFreshLossSample(now, lastSample, receivedSamples, videoAssemblyStalled ? 6 : 24);
+        // A direct path delivering 60%+ of packets is still usable: FEC and
+        // adaptive bitrate can absorb 30-40% loss. Do not classify it as a
+        // severe path failure (which triggers relay fallback / path rebuild)
+        // until loss is much higher and backed by a solid sample window.
+        return lossX100 >= (ipv6 ? 2500U : 3500U) &&
+            HasFreshLossSample(now, lastSample, receivedSamples, videoAssemblyStalled ? 16 : 40);
     }
 
     inline bool IdleDirectKeepaliveDue(uint64_t now, uint64_t lastSend, uint64_t lastAttempt)
@@ -351,7 +355,7 @@ namespace osmium::relaypath
             if (now < promotedAt || now - promotedAt < 1600) return false;
             const auto lastDirect = (std::max)(directRx, promotedAt);
             const bool silent = DirectUnreachable(now, lastDirect);
-            if (lossX100 < 1500 || !videoStalled) badSince = 0;
+            if (lossX100 < 2500 || !videoStalled) badSince = 0;
             else if (badSince == 0 || badSince < promotedAt) badSince = now;
             const bool poor = badSince != 0 && now >= badSince && now - badSince >= kDirectVideoLossMs;
             return StandbyFresh(now, relayRx) && (silent || poor);
@@ -365,10 +369,16 @@ namespace osmium::relaypath
         uint64_t Update(uint64_t now, uint64_t lastRx, uint32_t lossX100, uint32_t rttMs)
         {
             const bool silent = lastRx != 0 && now >= lastRx && now - lastRx >= 1700;
-            const bool poor = silent || lossX100 >= 1200 || (rttMs >= 240 && lossX100 >= 300);
+            const bool veryPoor = lossX100 >= 3000 || (rttMs >= 300 && lossX100 >= 1200);
+            const bool poor = silent || veryPoor;
             if (!poor) badSince = 0;
             else if (badSince == 0) badSince = now;
-            return silent ? lastRx : badSince;
+            // Returning badSince makes the client upgrade loop start a new P2P
+            // probe immediately. While loss is merely high (not silent) the
+            // path is still carrying media, so hold off the probe until the
+            // condition has persisted for a bit.
+            if (silent) return lastRx;
+            return (now >= badSince + 2000) ? badSince : 0;
         }
 
         uint64_t badSince = 0;
