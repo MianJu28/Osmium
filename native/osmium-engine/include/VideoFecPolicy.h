@@ -56,7 +56,11 @@ namespace osmium::video
             if (!keyFrame && !loss && !congestion && nowMs < m_ReducedUntilMs.load(std::memory_order_relaxed))
             {
                 if (lan && chunks == 1) return {0, 0};
-                return {lan ? 2 : 5, 1};
+                // Even on a clean WAN path the ping feedback lags brief bursts
+                // of 3-6% packet loss. Keeping a modest floor of parity lets
+                // FEC absorb those bursts before they turn into NACKs or a
+                // keyframe jump.
+                return {lan ? 2 : 12, 1};
             }
             if (lan) return {std::clamp(10 + loss * 2 / 10, 10, 40), 1};
             // On WAN the feedback is the loss the FEC has to repair. The ping
@@ -71,9 +75,9 @@ namespace osmium::video
             const int blockData = BlockDataShards(chunks);
             const int required = RequiredParityPercent(blockData, effectiveLoss);
             if (keyFrame) return {std::clamp(std::max(20, required), 20, 100), 2};
-            if (congestion >= 2) return {std::clamp(std::max(18, required), 18, 100), 1};
-            if (congestion == 1) return {std::clamp(std::max(18, required), 18, 140), 1};
-            return {std::clamp(std::max(15, required), 15, 200), loss >= 15 ? 2 : 1};
+            if (congestion >= 2) return {std::clamp(std::max(25, required), 25, 100), 1};
+            if (congestion == 1) return {std::clamp(std::max(25, required), 25, 140), 1};
+            return {std::clamp(std::max(25, required), 25, 200), loss >= 15 ? 2 : 1};
         }
 
         static int BlockDataShards(size_t chunks)

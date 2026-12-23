@@ -1,5 +1,6 @@
 
 #include "OsmiumFec.h"
+#include "VideoFecPolicy.h"
 
 #include <chrono>
 #include <cstdio>
@@ -90,5 +91,18 @@ int main()
                 osmium::fec::detail::T().ssse3 ? 1 : 0, trials, failures,
                 std::chrono::duration<double, std::micro>(t1 - t0).count() / 200.0,
                 std::chrono::duration<double, std::micro>(t2 - t1).count() / 200.0);
+
+    // WAN FEC must keep a floor even when ping feedback reports no loss, so a
+    // brief 3-6% burst is absorbed before it triggers NACKs or a keyframe jump.
+    osmium::video::VideoFecPolicy policy;
+    policy.Observe(1000, false, 20, 0);
+    policy.Observe(2000, false, 20, 0);
+    policy.Observe(3000, false, 20, 0);
+    const auto reduced = policy.Select(3100, false, 0, false, 0, 40);
+    if (reduced.percent < 12 || reduced.minimum < 1) ++failures;
+    const auto normal = policy.Select(3100, false, 0, false, 0, 40);
+    if (normal.percent < 12) ++failures;
+    const auto pFrame = policy.Select(5000, false, 0, false, 0, 40);
+    if (pFrame.percent < 25) ++failures;
     return failures == 0 ? 0 : 1;
 }
