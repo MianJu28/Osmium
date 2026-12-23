@@ -440,6 +440,16 @@ abstract class AppLocalizations {
   /// **'Allow keyboard and mouse control'**
   String get allowKeyboardAndMouseControl;
 
+  String get allowScreenRecording;
+
+  String get macPermissionHelp;
+
+  String get macPermissionRepairHint;
+
+  String get macPermissionInstallHint;
+
+  String get revealCurrentApp;
+
   /// No description provided for @allowLabel.
   ///
   /// In en, this message translates to:
@@ -4068,6 +4078,10 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Network'**
   String get networkOsdTitle;
+
+  String osdSignalProtocol(String protocol);
+
+  String osdRelayProtocol(String protocol);
 
   /// No description provided for @osdLossPercent.
   ///

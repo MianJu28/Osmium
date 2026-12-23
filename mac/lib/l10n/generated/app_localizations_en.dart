@@ -196,6 +196,23 @@ class AppLocalizationsEn extends AppLocalizations {
   String get allowKeyboardAndMouseControl => 'Allow keyboard and mouse control';
 
   @override
+  String get allowScreenRecording => 'Allow screen recording';
+
+  @override
+  String get macPermissionHelp => 'Already enabled?';
+
+  @override
+  String get macPermissionRepairHint =>
+      'In System Settings, open Privacy & Security. Choose Screen & System Audio Recording for screen sharing or Accessibility for keyboard and mouse control.\n\nIf the switch is already on, select the old Osmium entry and click - to remove it. Click + to add the current app and turn it on. Quit and reopen Osmium after granting screen recording access.';
+
+  @override
+  String get macPermissionInstallHint =>
+      'Copy Osmium to Applications, quit this copy, then open Osmium from Applications and grant access there.';
+
+  @override
+  String get revealCurrentApp => 'Show current app in Finder';
+
+  @override
   String get allowLabel => 'Allow';
 
   @override
@@ -2247,6 +2264,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get networkOsdSmall => 'Small';
+
+  @override
+  String osdSignalProtocol(String protocol) {
+    return 'Signal $protocol';
+  }
+
+  @override
+  String osdRelayProtocol(String protocol) {
+    return 'Relay $protocol';
+  }
 
   @override
   String get networkOsdTitle => 'Network';
