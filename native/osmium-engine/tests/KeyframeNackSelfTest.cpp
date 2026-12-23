@@ -130,7 +130,7 @@ int main()
     }
     assert(assembled.payload == wanFrame);
     assert(KeyframeRepairDeadlineMs(2000, 2600, 2740, 30) == 2890);
-    assert(KeyframeRepairDeadlineMs(2000, 2600, 5900, 30) == 6050);
+    assert(KeyframeRepairDeadlineMs(2000, 2600, 5900, 30) == 3000);
 
     chunk.frameId = 3;
     chunk.chunkIndex = 0;
@@ -158,8 +158,7 @@ int main()
     }
     assert(dropped == 0);
 
-    // A keyframe already queued before the gap detector runs must still be
-    // held once repair state is reported, instead of clearing the backlog.
+    // Smoothness-first: a keyframe jump is never held for a slow repair.
     gate.Reset();
     queue.clear();
     gate.Enqueue(queue, GateFrame{1, true}, 1000, 0);
@@ -168,20 +167,17 @@ int main()
     gate.Enqueue(queue, GateFrame{11, true}, 2000, 0);
     assert(queue.size() == 9);
     gate.SetKeyframeHoldUntil(7000, 2100);
-    assert(!gate.SelectNext(queue, 2100, dropped, fed, 30));
-    gate.SetKeyframeHoldUntil(0, 2100);
     assert(gate.SelectNext(queue, 2100, dropped, fed, 30));
     assert(fed.frameId == 11 && dropped == 8);
 
-    // Severe loss must shorten the repair window so playback recovers fast
-    // instead of freezing for seconds waiting on an unreliable repair.
-    assert(MaxRepairWindowMs(1200) == 1200);
-    assert(MaxRepairWindowMs(500) == 2200);
-    assert(MaxRepairWindowMs(200) == 6000);
+    // Short repair windows keep the picture responsive even on a clean path.
+    assert(MaxRepairWindowMs(1200) == 500);
+    assert(MaxRepairWindowMs(500) == 700);
+    assert(MaxRepairWindowMs(200) == 1000);
     const uint64_t severeDeadline =
         KeyframeRepairDeadlineMs(1000, 1050, 1100, 30, MaxRepairWindowMs(1200));
-    assert(severeDeadline <= 2200);
+    assert(severeDeadline <= 1500);
     const uint64_t cleanDeadline =
         PFrameRepairDeadlineMs(1000, 1050, 1100, 30, MaxRepairWindowMs(200));
-    assert(cleanDeadline <= 7000);
+    assert(cleanDeadline <= 2000);
 }
