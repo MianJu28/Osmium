@@ -22,8 +22,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get superScreenExit => '退出超级屏';
 
   @override
-  String get superScreenHint =>
-      '开启后仅使用虚拟屏，被控电脑的实体屏将黑屏。调整规格时可能短暂亮屏，退出或断开后恢复原布局。仅限同账号。支持30-240 Hz，4K最高144 Hz。';
+  String get superScreenHint => '开启后仅使用虚拟屏，被控电脑的实体屏将黑屏。调整规格时可能短暂亮屏，退出或断开后恢复原布局。仅限同账号。支持30-240 Hz，4K最高144 Hz。';
 
   @override
   String get superScreenLocal => '本机屏幕';
@@ -32,8 +31,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get superScreenPreset => '选择预设或在下方自定义';
 
   @override
-  String get superScreenInvalid =>
-      '请输入320-3840之间的偶数像素，短边最多2160。刷新率为30-240 Hz，总像素速率最高为4K 144 Hz。';
+  String get superScreenInvalid => '请输入320-3840之间的偶数像素，短边最多2160。刷新率为30-240 Hz，总像素速率最高为4K 144 Hz。';
 
   @override
   String get aBXYFaceSwapActive => '已启用A/B - X/Y键值互换';

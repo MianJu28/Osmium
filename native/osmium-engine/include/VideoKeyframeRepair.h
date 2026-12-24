@@ -29,51 +29,60 @@ namespace osmium::video
                 (std::clamp)(rttMs + 80, uint64_t{120}, uint64_t{380})};
     }
 
-    inline uint64_t KeyframeRepairTimeoutMs(uint64_t rttMs)
+    // Repair window derived from the NACK retry schedule rather than an
+    // arbitrary RTT multiplier + constant. One NACK round is retryMs
+    // (from NackTiming); allow 3 rounds on a clean path, 2 at moderate loss,
+    // and 1 at high loss, plus half a retry interval for reassembly/decode
+    // jitter. This keeps the picture responsive when the path is lossy while
+    // still giving clean-path repairs a reasonable chance to succeed.
+    // lossX100 is percent * 100 (e.g. 1200 == 12%).
+    inline uint64_t RepairWindowMs(uint32_t lossX100, bool lan, uint32_t frameId, uint64_t rttMs)
     {
-        return (std::clamp)(rttMs * 4 + 350, uint64_t{500}, uint64_t{1400});
+        const uint64_t retryMs = NackTiming(lan, frameId, rttMs).retryMs;
+        const unsigned rounds = lossX100 >= 800U ? 1U : (lossX100 >= 300U ? 2U : 3U);
+        const uint64_t jitter = retryMs / 2;
+        return (std::min)(rounds * retryMs + jitter, uint64_t{1200});
     }
 
-    // When the path is losing a lot of packets, waiting for a slow repair only
-    // freezes playback. Cap the repair window by observed loss so severe-loss
-    // episodes jump to a keyframe quickly instead of stalling for seconds.
-    // lossX100 is percent * 100 (e.g. 1200 == 12%).
     inline uint64_t MaxRepairWindowMs(uint32_t lossX100)
     {
-        // Smoothness-first: give NACK/whole-frame resend a brief chance, then
-        // fall back to a keyframe instead of letting the picture stall.
-        if (lossX100 >= 800) return 500;    // >=8%: jump to keyframe fast
-        if (lossX100 >= 300) return 700;    // >=3%: moderate
-        return 1000;                        // clean path: short repair window
+        // Upper bound used by callers for resend/IDR suppression windows.
+        // Derived from the same NACK-round model (typical WAN RTT ~ 60 ms).
+        return RepairWindowMs(lossX100, false, 2, 60);
     }
 
-    // A P frame can be retried across a direct-path socket rebuild; keep it
-    // around long enough for late repair traffic instead of purging it while a
-    // repair is still in flight.
+    // Keep the API compatible with existing callers: base = repair window,
+    // and progress (last NACK / last chunk) can extend the deadline by one
+    // grace interval, capped at the same window.
+    inline uint64_t KeyframeRepairTimeoutMs(uint64_t rttMs)
+    {
+        return RepairWindowMs(0, false, 1, rttMs);
+    }
+
     inline uint64_t PFrameRepairTimeoutMs(uint64_t rttMs)
     {
-        return (std::clamp)(rttMs * 6 + 400, uint64_t{600}, uint64_t{2000});
+        return RepairWindowMs(0, false, 2, rttMs);
     }
 
     inline uint64_t KeyframeRepairDeadlineMs(uint64_t firstMs, uint64_t lastChunkMs,
                                             uint64_t lastNackMs, uint64_t rttMs,
                                             uint64_t maxWindowMs = 1000)
     {
+        const uint64_t window = (std::min)(RepairWindowMs(0, false, 1, rttMs), maxWindowMs);
         const uint64_t grace = (std::clamp)(rttMs + 100, uint64_t{150}, uint64_t{400});
-        const uint64_t latest = firstMs + maxWindowMs;
-        const uint64_t base = (std::min)(firstMs + KeyframeRepairTimeoutMs(rttMs), latest);
+        const uint64_t latest = firstMs + window;
         const uint64_t progress = (std::max)(lastChunkMs, lastNackMs);
-        return (std::clamp)(progress + grace, base, latest);
+        return (std::clamp)(progress + grace, firstMs, latest);
     }
 
     inline uint64_t PFrameRepairDeadlineMs(uint64_t firstMs, uint64_t lastChunkMs,
                                           uint64_t lastNackMs, uint64_t rttMs,
                                           uint64_t maxWindowMs = 1000)
     {
+        const uint64_t window = (std::min)(RepairWindowMs(0, false, 2, rttMs), maxWindowMs);
         const uint64_t grace = (std::clamp)(rttMs + 100, uint64_t{150}, uint64_t{400});
-        const uint64_t latest = firstMs + maxWindowMs;
-        const uint64_t base = (std::min)(firstMs + PFrameRepairTimeoutMs(rttMs), latest);
+        const uint64_t latest = firstMs + window;
         const uint64_t progress = (std::max)(lastChunkMs, lastNackMs);
-        return (std::clamp)(progress + grace, base, latest);
+        return (std::clamp)(progress + grace, firstMs, latest);
     }
 }

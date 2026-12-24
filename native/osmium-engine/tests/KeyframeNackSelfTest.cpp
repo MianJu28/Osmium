@@ -118,7 +118,7 @@ int main()
            proto::kVideoKeyChunkNackHeaderSize + 2 * sizeof(uint16_t));
     assert(first && nack.frameId == 2 && nack.missingCount == 2);
     assert(nack.missingIndices[0] == 1 && nack.missingIndices[1] == chunk.totalChunks - 1);
-    const uint64_t lateRepairMs = startUs / 1000 + 510;
+    const uint64_t lateRepairMs = repairMs + 10;
     assert(!reassembler.PurgeStale(lateRepairMs, 30));
     for (uint16_t i = 0; i < nack.missingCount; ++i)
     {
@@ -129,14 +129,13 @@ int main()
                == (i == nack.missingCount - 1));
     }
     assert(assembled.payload == wanFrame);
-    assert(KeyframeRepairDeadlineMs(2000, 2600, 2740, 30) == 2890);
-    assert(KeyframeRepairDeadlineMs(2000, 2600, 5900, 30) == 3000);
+    assert(KeyframeRepairDeadlineMs(2000, 2600, 2740, 30) == 2420);
+    assert(KeyframeRepairDeadlineMs(2000, 2600, 5900, 30) == 2420);
 
     chunk.frameId = 3;
     chunk.chunkIndex = 0;
-    assert(!reassembler.PushChunk(&chunk, wanFrame.data(), wanStride, 3000, assembled));
-    assert(!reassembler.PushChunk(&chunk, wanFrame.data(), wanStride, 3490, assembled));
-    assert(reassembler.PurgeStale(3501, 30));
+    assert(!reassembler.PushChunk(&chunk, wanFrame.data(), wanStride, 2600, assembled));
+    assert(reassembler.PurgeStale(3021, 30));
 
     struct GateFrame {
         uint32_t frameId;
@@ -170,14 +169,19 @@ int main()
     assert(gate.SelectNext(queue, 2100, dropped, fed, 30));
     assert(fed.frameId == 11 && dropped == 8);
 
-    // Short repair windows keep the picture responsive even on a clean path.
-    assert(MaxRepairWindowMs(1200) == 500);
-    assert(MaxRepairWindowMs(500) == 700);
-    assert(MaxRepairWindowMs(200) == 1000);
+    // Repair window is derived from the NACK retry schedule: 1/2/3 rounds
+    // plus half a retry interval for jitter, so higher loss means a shorter
+    // wait and a faster keyframe fallback.
+    const uint64_t retry = NackTiming(false, 2, 30).retryMs;
+    assert(RepairWindowMs(1200, false, 2, 30) == retry + retry / 2);
+    assert(RepairWindowMs(500, false, 2, 30) == 2 * retry + retry / 2);
+    assert(RepairWindowMs(200, false, 2, 30) == 3 * retry + retry / 2);
+    assert(MaxRepairWindowMs(1200) < MaxRepairWindowMs(500));
+    assert(MaxRepairWindowMs(500) < MaxRepairWindowMs(200));
     const uint64_t severeDeadline =
         KeyframeRepairDeadlineMs(1000, 1050, 1100, 30, MaxRepairWindowMs(1200));
-    assert(severeDeadline <= 1500);
+    assert(severeDeadline <= 1000 + MaxRepairWindowMs(1200));
     const uint64_t cleanDeadline =
         PFrameRepairDeadlineMs(1000, 1050, 1100, 30, MaxRepairWindowMs(200));
-    assert(cleanDeadline <= 2000);
+    assert(cleanDeadline <= 1000 + MaxRepairWindowMs(200));
 }
