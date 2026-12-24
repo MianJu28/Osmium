@@ -545,10 +545,11 @@ private:
     uint32_t wanPathLossPermille_ = 0;
     uint32_t lastFrameIdAtFeedback_ = 0;
     std::atomic<uint64_t> videoTrafficBytes_{0};
-    std::mutex clientVideoStatsMutex_;
-    proto::ClientVideoStatsPayload clientVideoStats_{};
-    uint32_t clientVideoStatsSeq_ = 0;
-    bool clientVideoStatsSeen_ = false;
+    // Single-writer (receive thread) / single-reader (timing log) double buffer:
+    // no mutex needed on the 500 ms telemetry path.
+    proto::ClientVideoStatsPayload clientVideoStatsSlots_[2]{};
+    std::atomic<int> clientVideoStatsPublished_{-1};
+    std::atomic<uint32_t> clientVideoStatsSeq_{0};
     struct CachedKeyFrame {
         uint32_t frameId = 0;
         bool isKeyFrame = false;
@@ -561,7 +562,9 @@ private:
         size_t maxChunkPayload = proto::kMaxWanVideoChunkPayload;
         uint16_t totalChunks = 0;
         uint32_t totalRetransmittedChunks = 0;
-        std::vector<uint8_t> data;
+        // Shared so retransmission can take a reference under keyNackMutex_
+        // without copying the whole frame cache (up to 48 MB).
+        std::shared_ptr<const std::vector<uint8_t>> data;
     };
     struct PendingKeyNackRequest {
         uint32_t frameId = 0;
@@ -1076,12 +1079,9 @@ void Host::RunVideo() {
                     profile_.width, profile_.height, profile_.fps,
                     request_.desiredWidth, request_.desiredHeight, request_.desiredFps, route);
                 proto::ClientVideoStatsPayload clientStats{};
-                bool clientStatsSeen = false;
-                {
-                    std::lock_guard lock(clientVideoStatsMutex_);
-                    clientStatsSeen = clientVideoStatsSeen_;
-                    if (clientStatsSeen) clientStats = clientVideoStats_;
-                }
+                const int published = clientVideoStatsPublished_.load(std::memory_order_acquire);
+                const bool clientStatsSeen = published >= 0;
+                if (clientStatsSeen) clientStats = clientVideoStatsSlots_[published];
                 if (clientStatsSeen) {
                     const uint32_t dRx = clientStats.receivedFrames - lastClientStats_.receivedFrames;
                     const uint32_t dDec = clientStats.decodedFrames - lastClientStats_.decodedFrames;
@@ -1155,13 +1155,17 @@ void Host::PaceWanPacket(size_t appPayloadBytes, uint64_t paceRateKbps, bool ipv
     const uint64_t ipUdpBytes = ipv6 ? 48ULL : 28ULL;
     const uint64_t wireBytes = appPayloadBytes + sizeof(proto::EncryptedFrameHeader) + ipUdpBytes;
     // The sender thread and the receive thread (NACK retransmits) both pace
-    // through this pacer, so serialize it.
-    std::lock_guard<std::mutex> lock(wanPacerMutex_);
+    // through this pacer. Reserve the send slot under the lock, but sleep
+    // outside it so a waiting thread cannot stall the other one.
+    uint64_t ready;
     const uint64_t nowUs = MobileTransport::NowMicros();
-    const uint64_t ready = wanPacer_.ReadyAt(nowUs);
+    {
+        std::lock_guard<std::mutex> lock(wanPacerMutex_);
+        ready = wanPacer_.ReadyAt(nowUs);
+        wanPacer_.ScheduleNext(ready, wireBytes, paceRateKbps);
+    }
     if (ready > nowUs)
         std::this_thread::sleep_for(std::chrono::microseconds(ready - nowUs));
-    wanPacer_.ScheduleNext(MobileTransport::NowMicros(), wireBytes, paceRateKbps);
 }
 
 // Client Ping telemetry (loss/RTT) drives the bitrate controller. The policy
@@ -1372,7 +1376,15 @@ void Host::ServeKeyNacks(int route) {
             return;
         }
         nacks.swap(pendingKeyNacks_);
-        frames.assign(frameCache_.begin(), frameCache_.end());
+        // Only copy the few frames actually requested, and share their payload
+        // via shared_ptr instead of deep-copying the entire frame cache.
+        frames.reserve((std::min)(nacks.size(), size_t{8}));
+        for (const auto& req : nacks) {
+            auto it = std::find_if(frameCache_.begin(), frameCache_.end(),
+                [&](const CachedKeyFrame& f) { return f.frameId == req.frameId; });
+            if (it != frameCache_.end() && it->data && !it->data->empty())
+                frames.push_back(*it);
+        }
     }
     const bool lan = route == static_cast<int>(TransportRoute::LanIPv4);
     const bool ipv6 = route == static_cast<int>(TransportRoute::PublicIPv6);
@@ -1387,7 +1399,7 @@ void Host::ServeKeyNacks(int route) {
     for (const auto& req : nacks) {
         auto it = std::find_if(frames.begin(), frames.end(),
             [&](const CachedKeyFrame& f) { return f.frameId == req.frameId; });
-        if (it == frames.end() || it->totalChunks == 0 || it->data.empty()) continue;
+        if (it == frames.end() || it->totalChunks == 0) continue;
         const CachedKeyFrame& frame = *it;
         seen.assign(frame.totalChunks, 0);
         uint32_t frameRetx = 0;
@@ -1397,8 +1409,8 @@ void Host::ServeKeyNacks(int route) {
             if (ci >= frame.totalChunks || seen[ci]) continue;
             seen[ci] = 1;
             const size_t offset = static_cast<size_t>(ci) * frame.maxChunkPayload;
-            if (offset >= frame.data.size()) continue;
-            const size_t len = std::min(frame.maxChunkPayload, frame.data.size() - offset);
+            if (offset >= frame.data->size()) continue;
+            const size_t len = std::min(frame.maxChunkPayload, frame.data->size() - offset);
             auto& packet = videoPacket_;
             packet.resize(sizeof(proto::VideoChunkHeader) + len);
             auto* hdr = reinterpret_cast<proto::VideoChunkHeader*>(packet.data());
@@ -1412,7 +1424,7 @@ void Host::ServeKeyNacks(int route) {
             hdr->height = frame.height;
             hdr->colorFlags = frame.colorFlags;
             hdr->captureTimeUs = frame.captureTimeUs;
-            std::memcpy(packet.data() + sizeof(*hdr), frame.data.data() + offset, len);
+            std::memcpy(packet.data() + sizeof(*hdr), frame.data->data() + offset, len);
             if (pace) PaceWanPacket(sizeof(proto::VideoChunkHeader) + len, rateKbps, ipv6);
             if (!transport.SendEncrypted(Type::VideoChunk, packet.data(), sizeof(*hdr) + len)) break;
             ++retx;
@@ -1504,17 +1516,17 @@ void Host::SendFrame(const AVPacket& source, uint64_t capturedAt, bool desktopPa
         cached.totalRetransmittedChunks = 0;
         // Whole-frame resend can be requested even for a tiny single-chunk
         // frame, so cache payload for every frame.
-        cached.data.assign(source.data, source.data + source.size);
+        cached.data = std::make_shared<const std::vector<uint8_t>>(source.data, source.data + source.size);
         frameCache_.push_back(std::move(cached));
         const uint64_t cacheNowMs = MobileTransport::NowMillis();
         size_t cachedBytes = 0;
-        for (const auto& entry : frameCache_) cachedBytes += entry.data.size();
+        for (const auto& entry : frameCache_) cachedBytes += entry.data->size();
         constexpr size_t kMaxCachedBytes = 48ULL * 1024 * 1024;
         while (!frameCache_.empty() &&
                (frameCache_.size() > 1024 || cachedBytes > kMaxCachedBytes ||
                 (cacheNowMs > frameCache_.front().sentMs &&
                  cacheNowMs - frameCache_.front().sentMs > 6500))) {
-            cachedBytes -= frameCache_.front().data.size();
+            cachedBytes -= frameCache_.front().data->size();
             frameCache_.pop_front();
         }
     }
@@ -1750,7 +1762,7 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
                 const bool cached = std::any_of(frameCache_.begin(), frameCache_.end(),
                     [&](const CachedKeyFrame& f) {
                         return f.frameId == req.frameId && f.totalChunks == nack->totalChunks &&
-                               !f.data.empty();
+                               f.data && !f.data->empty();
                     });
                 if (cached) {
                     if (pendingKeyNacks_.size() >= 8) pendingKeyNacks_.pop_front();
@@ -1787,7 +1799,7 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
             std::lock_guard lock(keyNackMutex_);
             const auto it = std::find_if(frameCache_.begin(), frameCache_.end(),
                 [&](const CachedKeyFrame& f) {
-                    return f.frameId == req.frameId && f.totalChunks > 0 && !f.data.empty();
+                    return f.frameId == req.frameId && f.totalChunks > 0 && f.data && !f.data->empty();
                 });
             if (it != frameCache_.end()) {
                 const uint16_t count =
@@ -1816,12 +1828,13 @@ void Host::Process(const std::vector<uint8_t>& packet, uint64_t wireSequence) {
     }
     case Type::ClientVideoStats:
         if (const auto* report = Packet<proto::ClientVideoStatsPayload>(packet)) {
-            std::lock_guard lock(clientVideoStatsMutex_);
-            if (!clientVideoStatsSeen_ ||
-                static_cast<int32_t>(report->sequence - clientVideoStatsSeq_) > 0) {
-                clientVideoStatsSeq_ = report->sequence;
-                clientVideoStats_ = *report;
-                clientVideoStatsSeen_ = true;
+            const uint32_t previous = clientVideoStatsSeq_.load(std::memory_order_relaxed);
+            if (clientVideoStatsPublished_.load(std::memory_order_acquire) < 0 ||
+                static_cast<int32_t>(report->sequence - previous) > 0) {
+                const int next = clientVideoStatsPublished_.load(std::memory_order_relaxed) == 0 ? 1 : 0;
+                clientVideoStatsSlots_[next] = *report;
+                clientVideoStatsSeq_.store(report->sequence, std::memory_order_relaxed);
+                clientVideoStatsPublished_.store(next, std::memory_order_release);
             }
         }
         return;
