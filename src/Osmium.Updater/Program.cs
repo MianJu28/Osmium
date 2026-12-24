@@ -1,11 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
-using System.Net.Http;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Windows;
 using Osmium.Update;
+using static Osmium.Updater.UpdaterConsole;
 
 namespace Osmium.Updater;
 
@@ -15,121 +14,149 @@ internal static class Program
     private static readonly string State = ReleaseIndex.StateDirectory(Root);
     private static readonly string Architecture = RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
 
-    // One release per process. A retry after commit must only finish recovery and cleanup.
-    private static bool _filesCommitted;
-
-    [STAThread]
-    private static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
-        bool startup = args.Contains("--startup", StringComparer.Ordinal);
+        bool quiet = args is [.., "--quiet"];
+        if (quiet) args = args[..^1];
+        var output = new UpdaterConsole(quiet);
         try
         {
+            if (args is ["--help"] or ["-h"])
+            {
+                output.Write("FastUpdate_Help");
+                return Success;
+            }
+
             ReleaseIndex.RequirePlainPath(Root);
-            if (args is ["--commit", var state]) return Commit(state);
-            if (args is ["--recover"]) return RecoverOnly();
-            if (args.Length == 0 || args is ["--launch"] or ["--launch", "--startup"]) return Launch(startup);
-            if (args.Length is >= 3 and <= 4 && args[0] == "--launch" && int.TryParse(args[1], out int launcherPid) &&
-                long.TryParse(args[2], out long launcherStarted)) return Launch(startup, launcherPid, launcherStarted);
-            if (args.Length is >= 3 and <= 4 && args[0] == "--update" && int.TryParse(args[1], out int pid) &&
-                long.TryParse(args[2], out long started)) return Update(pid, started, startup);
-            return 2;
+            if (args is ["--commit", var state, var hash]) return await CommitAsync(state, hash, output);
+            if (args is ["--recover"])
+            {
+                if (!UpdateTransaction.IsProtectedInstall(Root) || !UpdateTransaction.IsElevated) return Failed;
+                return await output.RunAsync(null, token => RecoverAsync(output, token));
+            }
+
+            bool startup = args is [.., "--startup"];
+            if (startup) args = args[..^1];
+            if (args is [] or ["--launch"]) return await LaunchAsync(startup, output);
+            if (args is [("--update" or "--apply" or "--launch"), var pid, var ticks, "--handoff", var pipe] &&
+                int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out int parentId) &&
+                parentId > 0 && parentId != Environment.ProcessId &&
+                long.TryParse(ticks, NumberStyles.None, CultureInfo.InvariantCulture, out long started) &&
+                Guid.TryParseExact(pipe, "N", out var handoff))
+            {
+                using var parent = Process.GetProcessById(parentId);
+                if (parent.StartTime.ToUniversalTime().Ticks != started) return Failed;
+                if (args[0] is "--update" or "--apply")
+                {
+                    var pending = await UpdateHandoff.ReadAsync(State, CancellationToken.None) ?? throw new InvalidDataException();
+                    var release = ReleaseIndex.Verify(pending.Envelope, Architecture);
+                    await AcceptHandoffAsync(parent, handoff);
+                    return await UpdateAsync(pending.Envelope, release, startup, args[0] == "--apply", output);
+                }
+
+                await AcceptHandoffAsync(parent, handoff);
+                return await LaunchAsync(startup, output);
+            }
+            output.Write("FastUpdate_Help");
+            return Failed;
         }
         catch (Exception error)
         {
-            UpdaterDiagnostics.Record("Startup", error);
-            if (args is ["--update" or "--launch", _, _, ..] || Application.Current != null) return 2;
-            try
-            {
-                MessageBox.Show(UpdaterStrings.Format("FastUpdate_Failed", $"0x{error.HResult:X8}"),
-                    UpdaterStrings.Get("FastUpdate_Title"), MessageBoxButton.OK, MessageBoxImage.Error);
-            }
-            catch (Exception dialogError) { UpdaterDiagnostics.Record("StartupDialog", dialogError); }
-            return 2;
+            output.Failure(error);
+            return Failed;
         }
     }
 
-    private static int Launch(bool startup, int parentPid = 0, long started = 0)
+    private static async Task AcceptHandoffAsync(Process parent, Guid handoff)
     {
-        if (WindowsUpdateLocation.IsInstalling(Root)) return 1;
-        if (!WindowsUpdateLocation.RequiresRecovery(Root))
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+        using (var pipe = new NamedPipeClientStream(".", UpdateHandoff.PipeName(handoff), PipeDirection.InOut,
+                   PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
         {
-            StartOsmium(startup);
-            return 0;
+            await pipe.ConnectAsync(deadline.Token);
+            if (parent.HasExited) throw new InvalidOperationException();
+            await pipe.WriteAsync(new byte[] { UpdateHandoff.Ready }, deadline.Token);
+            byte[] status = new byte[1];
+            await pipe.ReadExactlyAsync(status, deadline.Token);
+            if (status[0] != UpdateHandoff.Accepted) throw new InvalidDataException();
+            await pipe.WriteAsync(new byte[] { UpdateHandoff.Confirmed }, deadline.Token);
         }
-        return Show(null, async (progress, token) =>
-        {
-            if (parentPid > 0) await WaitForParentAsync(parentPid, started, token);
-            int result = UpdateTransaction.IsProtectedInstall(Root) && !UpdateTransaction.IsElevated ?
-                await ElevatedAsync("--recover") : await RecoverAsync(progress, token);
-            if (result == 0) StartOsmium(startup);
-            return result;
-        });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await parent.WaitForExitAsync(timeout.Token);
     }
 
-    private static int Update(int pid, long started, bool startup)
+    private static async Task<int> LaunchAsync(bool startup, UpdaterConsole output)
     {
-        var envelope = UpdateHandoff.ReadAsync(State, CancellationToken.None).GetAwaiter().GetResult()?.Envelope ?? throw new InvalidDataException();
-        var release = ReleaseIndex.Verify(envelope, Architecture);
+        if (WindowsUpdateLocation.IsInstalling(Root)) return Cancelled;
+        if (WindowsUpdateLocation.RequiresRecovery(Root))
+        {
+            int result = await output.RunAsync(null, token => RecoverInstallAsync(output, token));
+            if (result != Success) return result;
+        }
+        StartOsmium(startup);
+        return Success;
+    }
+
+    private static Task<int> RecoverInstallAsync(UpdaterConsole output, CancellationToken token) =>
+        UpdateTransaction.IsProtectedInstall(Root) && !UpdateTransaction.IsElevated
+            ? ElevatedAsync("--recover")
+            : RecoverAsync(output, token);
+
+    private static async Task<int> UpdateAsync(UpdateEnvelope envelope, WindowsRelease release,
+        bool startup, bool prepared, UpdaterConsole output)
+    {
         string workspace = UpdateHandoff.PackageDirectory(State, release);
-        int result = Show(release.Version, async (progress, token) =>
+        int result = await output.RunAsync(release.Version, async token =>
         {
-            await WaitForParentAsync(pid, started, CancellationToken.None);
-            token.ThrowIfCancellationRequested();
             ReleaseIndex.RequirePlainPath(UpdateHandoff.LockPath(State));
-            using (var gate = new FileStream(UpdateHandoff.LockPath(State), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            using var gate = new FileStream(UpdateHandoff.LockPath(State), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            var current = await UpdateHandoff.ReadAsync(State, token);
+            if (current?.Envelope != envelope) throw new InvalidDataException();
+            if (WindowsUpdateLocation.RequiresRecovery(Root))
             {
-                if (WindowsUpdateLocation.RequiresRecovery(Root))
-                {
-                    int recovered = UpdateTransaction.IsProtectedInstall(Root) && !UpdateTransaction.IsElevated ?
-                        await ElevatedAsync("--recover") : await RecoverAsync(progress, token);
-                    if (recovered != 0) return recovered;
-                }
-                if (!_filesCommitted)
-                {
-                    await InstalledService.WaitForIdleAsync(progress, token);
-                    using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
-                    var download = new UpdateDownloadClient(client);
-                    await download.PrepareAsync(release, Root, workspace, progress, token);
-                    if (UpdateTransaction.IsProtectedInstall(Root) && !UpdateTransaction.IsElevated)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        int applied = await ElevatedAsync("--commit", State);
-                        if (applied != 0) return applied;
-                        _filesCommitted = true;
-                    }
-                    else await ApplyAsync(workspace, envelope, progress, token);
-                }
-                File.Delete(UpdateHandoff.PendingPath(State));
-                CleanCompletedPackage(workspace);
+                int recovered = await RecoverInstallAsync(output, token);
+                if (recovered != Success) return recovered;
             }
+
+            await InstalledService.WaitForIdleAsync(output, token);
+            if (!prepared)
+            {
+                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
+                await new UpdateDownloadClient(client).PrepareAsync(release, Root, workspace, output, token);
+            }
+
             token.ThrowIfCancellationRequested();
-            StartOsmium(startup);
-            return 0;
-        }, canSkip: true);
-        if (result == 1 && !WindowsUpdateLocation.IsInstalling(Root) && !WindowsUpdateLocation.RequiresRecovery(Root))
-            StartOsmium(startup, skipUpdate: true);
+            if (UpdateTransaction.IsProtectedInstall(Root) && !UpdateTransaction.IsElevated)
+            {
+                output.Report(new(UpdateStage.Installing, 0, 0));
+                int applied = await ElevatedAsync("--commit", State, release.Index.Sha256);
+                if (applied != Success) return applied;
+            }
+            else await ApplyAsync(workspace, envelope, output, token);
+
+            File.Delete(UpdateHandoff.PendingPath(State));
+            CleanCompletedPackage(workspace);
+            return Success;
+        });
+
+        if (!WindowsUpdateLocation.IsInstalling(Root) && !WindowsUpdateLocation.RequiresRecovery(Root))
+            StartOsmium(startup, skipUpdate: result != Success, failed: result == Failed && prepared);
         return result;
     }
 
-    private static int Commit(string state)
+    private static async Task<int> CommitAsync(string state, string expectedIndex, UpdaterConsole output)
     {
-        if (!UpdateTransaction.IsProtectedInstall(Root) || !UpdateTransaction.IsElevated) return 2;
+        if (!UpdateTransaction.IsProtectedInstall(Root) || !UpdateTransaction.IsElevated) return Failed;
         ReleaseIndex.RequirePlainPath(state);
-        var envelope = UpdateHandoff.ReadAsync(state, CancellationToken.None).GetAwaiter().GetResult()?.Envelope ?? throw new InvalidDataException();
-        var release = ReleaseIndex.Verify(envelope, Architecture);
+        var pending = await UpdateHandoff.ReadAsync(state, CancellationToken.None) ?? throw new InvalidDataException();
+        var release = ReleaseIndex.Verify(pending.Envelope, Architecture);
+        if (release.Index.Sha256 != expectedIndex) throw new InvalidDataException();
         string workspace = UpdateHandoff.PackageDirectory(state, release);
-        return Show(release.Version, async (progress, token) =>
+        return await output.RunAsync(release.Version, async token =>
         {
-            if (_filesCommitted) return await RecoverAsync(progress, token);
-            await ApplyAsync(workspace, envelope, progress, token);
-            return 0;
+            await ApplyAsync(workspace, pending.Envelope, output, token);
+            return Success;
         });
-    }
-
-    private static int RecoverOnly()
-    {
-        if (!UpdateTransaction.IsProtectedInstall(Root) || !UpdateTransaction.IsElevated) return 2;
-        return Show(null, RecoverAsync);
     }
 
     private static async Task<int> RecoverAsync(IProgress<UpdateProgress> progress, CancellationToken token)
@@ -140,14 +167,14 @@ internal static class Program
         {
             if (service != null && UpdateTransaction.HasJournal(Root)) await service.StopAsync(progress, token);
             await Task.Run(() => UpdateTransaction.Recover(Root), token);
-            // A service removed or moved since the interruption is no longer ours to start.
+
             if (service == null && !WindowsUpdateLocation.OwnsSystemService(Root))
             {
                 string marker = WindowsUpdateLocation.ServiceRestartPath(Root);
                 ReleaseIndex.RequirePlainPath(marker);
                 File.Delete(marker);
             }
-            return 0;
+            return Success;
         }
         finally { if (service != null) await service.RestoreAsync(); }
     }
@@ -160,7 +187,6 @@ internal static class Program
         {
             if (service != null) await service.StopAsync(progress, token);
             await Task.Run(() => UpdateTransaction.InstallAsync(Root, workspace, envelope, Architecture, progress, token), token);
-            _filesCommitted = true;
         }
         finally { if (service != null) await service.RestoreAsync(); }
     }
@@ -185,49 +211,33 @@ internal static class Program
         catch (UnauthorizedAccessException) { }
     }
 
-    private static int Show(string? version, Func<IProgress<UpdateProgress>, CancellationToken, Task<int>> action,
-        bool canSkip = false)
-    {
-        var app = new Application();
-        return app.Run(new MainWindow(version, action, canSkip));
-    }
-
     private static async Task<int> ElevatedAsync(params string[] args)
     {
-        var window = Application.Current.MainWindow;
-        window.Hide();
         try
         {
-            var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas" };
+            var info = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = AppContext.BaseDirectory
+            };
             foreach (string arg in args) info.ArgumentList.Add(arg);
+            info.ArgumentList.Add("--quiet");
             using var child = Process.Start(info) ?? throw new IOException();
             await child.WaitForExitAsync();
             return child.ExitCode;
         }
-        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { return 1; }
-        finally { window.Show(); }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { return Cancelled; }
     }
 
-    private static async Task WaitForParentAsync(int pid, long started, CancellationToken token)
-    {
-        try
-        {
-            using var parent = Process.GetProcessById(pid);
-            if (parent.StartTime.ToUniversalTime().Ticks != started) return;
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(20));
-            await parent.WaitForExitAsync(deadline.Token);
-        }
-        catch (ArgumentException) { }
-        catch (InvalidOperationException) { }
-    }
-
-    private static void StartOsmium(bool startup, bool skipUpdate = false)
+    private static void StartOsmium(bool startup, bool skipUpdate = false, bool failed = false)
     {
         string executable = ReleaseIndex.FilePath(Root, "Osmium.exe");
         var info = new ProcessStartInfo(executable) { WorkingDirectory = Root, UseShellExecute = false };
         if (startup) info.ArgumentList.Add("--startup");
         if (skipUpdate) info.ArgumentList.Add("--skip-update");
+        if (failed) info.ArgumentList.Add("--update-failed");
         using var process = Process.Start(info) ?? throw new IOException();
     }
 }

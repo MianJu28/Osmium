@@ -4,6 +4,9 @@ using Microsoft.UI.Xaml;
 using Osmium.App.Services;
 using Osmium.App.Views;
 using Osmium.Core.Models;
+using Osmium.Core.Network;
+using Osmium.Core.Services;
+using Osmium.Update;
 
 namespace Osmium.App;
 
@@ -11,6 +14,9 @@ internal enum ManualUpdateResult
 {
     Available,
     UpToDate,
+    HandedOff,
+    Busy,
+    Cancelled,
     Failed
 }
 
@@ -18,12 +24,13 @@ public partial class App
 {
     private readonly CancellationTokenSource _updateLifetime = new();
     private bool _checkingForUpdate;
+    private bool _updateInProgress;
     private UpdateRelease? _pendingUpdate;
     private UpdateAnnouncementWindow? _updateWindow;
 
     private async Task CheckForUpdateAsync()
     {
-        if (_checkingForUpdate || _updateLifetime.IsCancellationRequested) return;
+        if (_checkingForUpdate || _updateInProgress || _updateLifetime.IsCancellationRequested) return;
         _checkingForUpdate = true;
         try
         {
@@ -65,7 +72,7 @@ public partial class App
     {
         var mainWindow = MainWindowInstance;
         var release = _pendingUpdate;
-        if (release == null || _updateWindow != null || _updateLifetime.IsCancellationRequested ||
+        if (release == null || _updateInProgress || _updateWindow != null || _updateLifetime.IsCancellationRequested ||
             IsRemoteControlInProgress || RestartRequested || Volatile.Read(ref _executingRestart) != 0 ||
             mainWindow?.AppWindow.IsVisible != true ||
             Engine.SettingsService.Settings.LastAnnouncedUpdateVersion == release.Version)
@@ -78,9 +85,22 @@ public partial class App
 
     internal async Task<ManualUpdateResult> CheckForUpdateManuallyAsync()
     {
-        if (_updateLifetime.IsCancellationRequested) return ManualUpdateResult.Failed;
+        if (_updateLifetime.IsCancellationRequested || MainWindowInstance is not { } window) return ManualUpdateResult.Failed;
+        if (_updateInProgress) return ManualUpdateResult.Busy;
+        _updateInProgress = true;
+        bool handedOff = false;
         try
         {
+            if (StartupWindowsUpdate.HasSignedUpdater)
+            {
+                var result = await TryManualSignedUpdateAsync(window);
+                if (result.HasValue)
+                {
+                    handedOff = result == ManualUpdateResult.HandedOff;
+                    if (handedOff) window.ForceExit();
+                    return result.Value;
+                }
+            }
             var endpoint = GetUpdateEndpoint();
             var release = await UpdateService.CheckAsync(endpoint, AppVersionInfo.Current, _updateLifetime.Token);
             _pendingUpdate = release;
@@ -97,6 +117,56 @@ public partial class App
             Engine.Logging.Info($"Manual update check failed: {DescribeUpdateFailure(ex)}");
             return ManualUpdateResult.Failed;
         }
+        finally
+        {
+            if (!handedOff) _updateInProgress = false;
+        }
+    }
+
+    private async Task<ManualUpdateResult?> TryManualSignedUpdateAsync(MainWindow window)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_updateLifetime.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        PendingUpdate? offer;
+        try { offer = await StartupWindowsUpdate.GetOfferAsync(Engine.AccountService.GetServiceBaseUri(), deadline.Token); }
+        catch (NotSupportedException) { return null; }
+        if (offer == null) return null;
+        if (GetUpdateBlocker(false) != null) return ManualUpdateResult.Busy;
+        CloseUpdateAnnouncement();
+        var progress = new WindowsUpdateWindow(StartupWindowsUpdate.VersionOf(offer),
+            (window.Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default, false, _updateLifetime.Token, ApplyAsync);
+        try
+        {
+            var decision = await progress.ShowAsync(false);
+            return decision == UpdateDecision.HandedOff ? ManualUpdateResult.HandedOff : ManualUpdateResult.Cancelled;
+        }
+        finally { progress.Close(); }
+
+        async Task<RemoteUpdateStatus> ApplyAsync(IProgress<UpdateProgress> reporter, CancellationToken token)
+        {
+            var status = RemoteUpdateStatus.Failed;
+            try
+            {
+                status = await StartupWindowsUpdate.HandoffAsync(offer, false, GetUpdateBlocker, reporter, token);
+                return status;
+            }
+            finally
+            {
+                if (status != RemoteUpdateStatus.Started) Engine.Coordinator.CancelUpdateHandoff();
+            }
+        }
+    }
+
+    private RemoteUpdateStatus? GetUpdateBlocker(bool handoff)
+    {
+        if (_updateLifetime.IsCancellationRequested) return RemoteUpdateStatus.Unavailable;
+        if (IsRemoteControlInProgress || Engine.Coordinator.HasActiveHostPipeline ||
+            ServiceAutoStartHelper.IsServiceHostStreaming() || RestartRequested || Volatile.Read(ref _executingRestart) != 0 ||
+            !Engine.Coordinator.TryPrepareForRemoteUpdate(handoff))
+        {
+            return RemoteUpdateStatus.Busy;
+        }
+        return null;
     }
 
     private static string DescribeUpdateFailure(Exception error) => error switch

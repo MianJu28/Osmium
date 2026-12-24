@@ -1699,6 +1699,9 @@
   <data name="FastUpdate_Retry" xml:space="preserve"><value>Retry</value></data>
   <data name="FastUpdate_ServiceRestartFailed" xml:space="preserve"><value>Could not start the service. Retry or repair with the full installer.</value></data>
   <data name="FastUpdate_Failed" xml:space="preserve"><value>Update incomplete. Error code {0}</value></data>
+  <data name="FastUpdate_Busy" xml:space="preserve"><value>The device is busy. Try again when it is idle.</value></data>
+  <data name="FastUpdate_InstallNow" xml:space="preserve"><value>Update now</value></data>
+  <data name="FastUpdate_Help" xml:space="preserve"><value>Osmium.Updater.exe [--launch] [--startup] [--quiet]&#10;Recover an interrupted update and start Osmium. The main app starts updates and installation.</value></data>
   <data name="Peer_RemoteUpdate" xml:space="preserve"><value>Update remotely</value></data>
   <data name="Peer_RemoteUpdateConfirm" xml:space="preserve"><value>Check for and install the latest available version on {0}? The device will go offline during the update.</value></data>
   <data name="Peer_RemoteUpdateStarted" xml:space="preserve"><value>The device has started updating.</value></data>

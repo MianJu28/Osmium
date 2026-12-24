@@ -1387,8 +1387,11 @@ public sealed partial class SettingsPage : Page
             result = ManualUpdateResult.Failed;
         }
 
+        if (result == ManualUpdateResult.HandedOff) return;
         AboutUpdateStatusText.Text = result switch
         {
+            ManualUpdateResult.Busy => LocalizationService.GetString("FastUpdate_Busy"),
+            ManualUpdateResult.Cancelled => string.Empty,
             ManualUpdateResult.Available => LocalizationService.GetString("About_UpdateFound"),
             ManualUpdateResult.UpToDate => LocalizationService.GetString("About_UpToDate"),
             _ => LocalizationService.GetString("About_CheckUpdateFailed")
