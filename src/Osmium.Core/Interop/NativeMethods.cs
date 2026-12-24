@@ -634,6 +634,10 @@ public static partial class NativeMethods
 
     [LibraryImport(DllName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void Osmium_ConfigureMainlandP2p(IntPtr transport, int hint);
+
+    [LibraryImport(DllName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void Osmium_SetAutomaticRelayFallback(IntPtr transport, int enabled);
 
     [LibraryImport(DllName)]

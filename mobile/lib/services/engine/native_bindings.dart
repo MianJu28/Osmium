@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:osmium_network/mainland_p2p_monitor.dart';
 import 'package:osmium_mobile/core/mobile_platform.dart';
 
 final class OsmiumMobileClientConfigStruct extends Struct {
@@ -527,6 +528,7 @@ class NativeBindings {
   }
 
   final DynamicLibrary _lib;
+  late final mainlandP2pMonitor = MainlandP2pMonitor.tryLoad(_lib);
 
   late final createLanTransport = _lib.lookupFunction<
       Pointer<Void> Function(Uint32, Pointer<Uint16>),

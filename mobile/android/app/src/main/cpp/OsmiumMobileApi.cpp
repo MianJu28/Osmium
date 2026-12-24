@@ -421,7 +421,7 @@ namespace
 
             // Send Ping every 250ms; only attach RTT when a fresh Pong updated it so
             // transient Wi-Fi stalls are never echoed multiple times to Host congestion control.
-            if (nowMs - lastPingMs >= 250ULL)
+            if (nowMs - lastPingMs >= osmium::relaypath::P2pPathQuality::kPingIntervalMs)
             {
                 const uint32_t lossX100 = (std::max)(0, ctx->transport->GetCongestionFeedbackLossX100());
                 const uint8_t lossSteps = static_cast<uint8_t>(std::min<uint32_t>(63U, (lossX100 + 19U) / 20U));
@@ -440,6 +440,7 @@ namespace
                 }
                 ping.timestampUs = MobileTransport::NowMicros();
                 ctx->transport->SendEncrypted(osmium::proto::AppPacketType::Ping, &ping, sizeof(ping));
+                ctx->transport->RecordVideoPing(ping.timestampUs, ctx->lastVideoChunkMs.load(std::memory_order_relaxed));
                 lastPingMs = nowMs;
             }
 
@@ -628,7 +629,7 @@ namespace
                 {
                     const auto* pong = reinterpret_cast<const osmium::proto::PingPongPayload*>(plain.data());
                     const uint64_t nowUs = MobileTransport::NowMicros();
-                    if (ctx->transport->RecordPongRtt(pong->timestampUs, nowUs))
+                    if (ctx->transport->RecordPongRtt(pong->timestampUs, nowUs, pong->hdr.flags, pong->hdr.reserved))
                     {
                         ctx->health.Pong(MobileTransport::NowMillis(), pong->hdr.flags, pong->hdr.reserved);
                         const uint64_t rttUs = nowUs - pong->timestampUs;
@@ -1315,6 +1316,16 @@ extern "C"
             outEndpoint[epCap - 1] = '\0';
         }
         return 1;
+    }
+
+    void OsmiumMobile_ConfigureMainlandP2p(void* transport, int32_t hint)
+    {
+        if (transport) static_cast<MobileTransport*>(transport)->ConfigureMainlandP2p(hint);
+    }
+
+    int32_t OsmiumMobile_GetMainlandP2pFailure(void* transport)
+    {
+        return transport ? static_cast<int32_t>(static_cast<MobileTransport*>(transport)->MainlandP2pFailure()) : 0;
     }
 
     void OsmiumMobile_SetTransportPunchHint(

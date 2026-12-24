@@ -25,19 +25,21 @@ internal sealed class DirectRelayRecovery : IDisposable
 
     public DirectRelayRecovery(SignalingClient signaling, LoggingService log, string sessionId,
         byte[] sessionToken, IntPtr transport, int role, int timeout, bool automatic = true,
-        Func<bool>? hasExistingRelay = null, Func<bool>? automaticEnabled = null)
+        Func<bool>? hasExistingRelay = null, Func<bool>? automaticEnabled = null,
+        Task<RelayFallbackEventArgs>? pendingOffer = null)
     {
         _signaling = signaling;
         _sessionId = sessionId;
         _transport = transport;
         _signaling.RelayFallbackReceived += OnOffer;
+        if (role == 2 && pendingOffer is { IsCompletedSuccessfully: true }) OnOffer(pendingOffer.Result);
         _task = Task.Run(async () =>
         {
             long nextRequest = 0;
             var token = _stop.Token;
             try
             {
-                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
                 while (await timer.WaitForNextTickAsync(token))
                 {
                     int route = NativeMethods.Osmium_GetTransportRoute(transport);
@@ -103,7 +105,7 @@ internal sealed class DirectRelayRecovery : IDisposable
                         now >= nextRequest && signaling.IsTransportRegistered)
                     {
                         nextRequest = now + 4000;
-                        await signaling.SendRelayFallbackAsync(sessionId, ct: token);
+                        await signaling.SendRelayFallbackAsync(sessionId, "video", recover && route == 3, token);
                     }
                 }
             }

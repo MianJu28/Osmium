@@ -10,6 +10,7 @@
 #include "OsmiumProtocol.h"
 #include "PacketReplayWindow.h"
 #include "RelayPathPolicy.h"
+#include "P2pPathQuality.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -153,7 +154,10 @@ namespace osmium::mobile
             m_RttMs.store(rttMs, std::memory_order_relaxed);
             m_RttSampleSeq.fetch_add(1, std::memory_order_release);
         }
-        bool RecordPongRtt(uint64_t sentAtUs, uint64_t receivedAtUs);
+        bool RecordPongRtt(uint64_t sentAtUs, uint64_t receivedAtUs, uint8_t flags = 0, uint16_t progress = 0);
+        void ConfigureMainlandP2p(int hint) { m_P2pQuality.Configure(hint); }
+        void RecordVideoPing(uint64_t sentUs, uint64_t videoMs);
+        relaypath::P2pFailure MainlandP2pFailure() const;
         uint32_t GetRttMs() const { return m_RttMs.load(std::memory_order_relaxed); }
         uint64_t GetRttSampleSeq() const { return m_RttSampleSeq.load(std::memory_order_acquire); }
         uint32_t GetPacketLossPercentX100() const;
@@ -317,6 +321,7 @@ namespace osmium::mobile
         uint64_t m_RecvWindowMask = 0;
         PacketReplayWindow m_ReplayWindow;
         uint64_t m_MediaPathChangedAtUs = 0;
+        relaypath::P2pPathQuality m_P2pQuality;
         uint64_t m_WinStartMs = 0;
         uint64_t m_WinRecv = 0;
         uint64_t m_WinLost = 0;

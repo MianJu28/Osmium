@@ -176,7 +176,9 @@ namespace osmium::natpunch
         uint32_t publicIp = 0; 
         uint16_t basePort = 0; 
         uint16_t portSpan = 0; 
-        bool portPreserving = false; 
+        bool portPreserving = false;
+        bool multipleExits = false;
+        bool remapped = false;
     };
 
     constexpr int kMaxEasyStep = 15;
@@ -187,6 +189,7 @@ namespace osmium::natpunch
                                uint16_t localPrimaryPort = 0, uint16_t extraLocalPort = 0)
     {
         std::vector<StunObservation> obs;
+        bool remapped = false;
         for (const auto& o : raw)
         {
             if (o.mappedPort == 0) continue;
@@ -195,6 +198,7 @@ namespace osmium::natpunch
             {
                 if (e.serverIp == o.serverIp && e.serverPort == o.serverPort)
                 {
+                    remapped |= e.mappedIp != o.mappedIp || e.mappedPort != o.mappedPort;
                     dup = true;
                     break;
                 }
@@ -238,6 +242,8 @@ namespace osmium::natpunch
             }
         }
 
+        info.multipleExits = groups.size() > 1;
+        info.remapped = remapped;
         const IpGroup* bestGroup = &groups.front();
         for (const auto& g : groups)
         {
@@ -1122,6 +1128,57 @@ namespace osmium::natpunch
         // Time to ACK includes NAT setup and can overestimate RTT. Cap its effect.
         return 240 + 2 * (std::min)(timeToAckMs, uint64_t{140});
     }
+
+    enum class Carrier : uint8_t { Unknown, Telecom, Unicom, Mobile };
+    enum class RegionPair : uint8_t { Unknown, SameCity, SameProvince, DifferentProvinces };
+
+    struct MainlandProfile
+    {
+        Carrier carrier = Carrier::Unknown;
+        RegionPair area = RegionPair::Unknown;
+        bool crossCarrier = false;
+
+        static MainlandProfile Decode(int hint)
+        {
+            if (hint < 0 || hint > 31) return {};
+            return {static_cast<Carrier>(hint & 3), static_cast<RegionPair>((hint >> 2) & 3),
+                    (hint & 16) != 0};
+        }
+
+        PunchBudgetProfile Budget(PunchBudgetProfile configured, const NatInfo& local, NatKind peer) const
+        {
+            if (carrier == Carrier::Unknown || configured == PunchBudgetProfile::Conservative)
+                return configured;
+            const bool hard = local.kind == NatKind::SymHard;
+            const bool unstable = local.multipleExits || local.remapped;
+            const bool wide = local.portSpan > 4096 && !local.portPreserving;
+            const bool distant = crossCarrier || area == RegionPair::DifferentProvinces;
+            if (unstable || (hard && wide) ||
+                (carrier == Carrier::Mobile && (hard || (peer == NatKind::SymHard && distant))) ||
+                (carrier == Carrier::Unicom && distant && (hard || peer == NatKind::SymHard)))
+                return PunchBudgetProfile::Conservative;
+            return configured;
+        }
+
+        uint64_t ConfirmationMs(int tier, uint64_t ackMs, const NatInfo& local, NatKind peer) const
+        {
+            const auto normal = NominationGraceMs(tier, ackMs);
+            if (tier != 3 || local.kind != NatKind::Cone || local.multipleExits || local.remapped ||
+                peer == NatKind::SymEasy || peer == NatKind::SymHard || ackMs > 90 ||
+                crossCarrier || (area != RegionPair::SameCity && area != RegionPair::SameProvince))
+                return normal;
+            const uint64_t base = area == RegionPair::SameCity ? 150 : 185;
+            const uint64_t margin = carrier == Carrier::Telecom ? 0 : 40;
+            return carrier == Carrier::Unknown ? normal : (std::min)(normal, base + margin + 2 * ackMs);
+        }
+
+        uint32_t ElevatedRttMs() const
+        {
+            if (area == RegionPair::SameCity) return crossCarrier ? 135 : 110;
+            if (area == RegionPair::SameProvince) return crossCarrier ? 165 : 145;
+            return 180;
+        }
+    };
 
     inline uint64_t NominationRetryMs(int tier)
     {

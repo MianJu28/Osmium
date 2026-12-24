@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:ffi/ffi.dart';
+import 'package:osmium_network/mainland_p2p_monitor.dart';
 
 import 'package:osmium_mobile/core/mobile_platform.dart';
 import 'package:osmium_mobile/core/models/host_status.dart';
@@ -81,6 +82,7 @@ class OsmiumEngine {
   OsmiumEngine() : _bindings = NativeBindings.tryLoad();
 
   final NativeBindings? _bindings;
+  MainlandP2pMonitor? get mainlandP2pMonitor => _bindings?.mainlandP2pMonitor;
 
   bool get isAvailable => _bindings != null;
   bool get supportsAv1 => _bindings?.supportsAv1 ?? (!Platform.isIOS && !isHarmonyOS);

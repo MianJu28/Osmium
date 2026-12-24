@@ -10,6 +10,14 @@ namespace Osmium.Core.Network;
 
 public sealed partial class SignalingClient : IDisposable
 {
+    private static int? ParseP2pQualityHint(JsonElement root)
+    {
+        if (!root.TryGetProperty("mainlandP2p", out var policy)) return BridgeReadyEventArgs.UnclassifiedP2p;
+        if (policy.ValueKind != JsonValueKind.True) return null;
+        return root.TryGetProperty("mainlandHint", out var hint) && hint.ValueKind == JsonValueKind.Number &&
+               hint.TryGetInt32(out var value) && value is >= 0 and < BridgeReadyEventArgs.UnclassifiedP2p ? value : 0;
+    }
+
     private async Task ReceiveLoopAsync(HttpsSignalChannel ws, CancellationToken ct)
     {
         while (ws.Open && !ct.IsCancellationRequested && await ws.ReceiveAsync(ct) is { } text)
@@ -795,6 +803,7 @@ public sealed partial class SignalingClient : IDisposable
                                 cap.GetString() == "audio-sep-v2"),
                         KcpEnabled =
                             root.TryGetProperty("kcpEnabled", out var ke) && ke.ValueKind == JsonValueKind.True,
+                        P2pQualityHint = ParseP2pQualityHint(root),
                         SamePublicNetwork = root.TryGetProperty("samePublicNetwork", out var spn) &&
                                             spn.ValueKind == JsonValueKind.True,
                         PunchDelayMs = root.TryGetProperty("punchDelayMs", out var pd) &&

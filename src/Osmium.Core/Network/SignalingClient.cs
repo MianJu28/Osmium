@@ -440,6 +440,10 @@ public sealed class BridgeReadyEventArgs : EventArgs
         init;
     }
 
+    internal const int UnclassifiedP2p = 32;
+    public int? P2pQualityHint { get; init; }
+    public bool MainlandP2p => P2pQualityHint is >= 0 and < UnclassifiedP2p;
+
     public bool SamePublicNetwork
     {
         get;
@@ -1240,7 +1244,8 @@ public sealed partial class SignalingClient : IDisposable
         bool sameAccountConnect = false,
         bool viewOnly = false,
         bool relayOnly = false,
-        bool fileTransferOnly = false)
+        bool fileTransferOnly = false,
+        bool fastP2pRecovery = false)
     {
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
         await SendJsonAsync(new
@@ -1257,6 +1262,7 @@ public sealed partial class SignalingClient : IDisposable
             sameAccountConnect,
             viewOnly,
             relayOnly,
+            fastP2pRecovery,
             requestedProfile = fileTransferOnly ? FileWorkspaceSignaling.RequestedProfile : new { audioMuxOnly = true },
             candidates = candDoc.RootElement
         });
@@ -1314,7 +1320,7 @@ public sealed partial class SignalingClient : IDisposable
 
     private static readonly string[] LocalTransportCaps =
         ["kcp-v1", "audio-sep-v2", "community-relay-v2", "community-relay-queue", "community-relay-recovery",
-         "community-relay-quality-v1", "community-relay-path-v1", "community-relay-overlap-v1"];
+         "community-relay-quality-v1", "community-relay-path-v1", "community-relay-overlap-v1", "community-relay-wss-v1"];
 
     public async Task<bool> SendConnectAuthAsync(
         string sessionId,
@@ -1405,8 +1411,11 @@ public sealed partial class SignalingClient : IDisposable
         }, ct);
     }
 
-    public async Task SendRelayFallbackAsync(string sessionId, string channel = "video",
-        CancellationToken ct = default)
+    public Task SendRelayFallbackAsync(string sessionId, string channel = "video",
+        CancellationToken ct = default) => SendRelayFallbackAsync(sessionId, channel, false, ct);
+
+    internal async Task SendRelayFallbackAsync(string sessionId, string channel, bool qualityFallback,
+        CancellationToken ct)
     {
         channel = channel == "audio" ? "audio" : "video";
         if (!HoldRelayChannel(sessionId, channel))
@@ -1420,6 +1429,7 @@ public sealed partial class SignalingClient : IDisposable
             {
                 type = "relay_fallback",
                 routeIpv4 = _routeIpv4.Address,
+                qualityFallback,
                 sessionId,
                 channel
             }, ct)) ReleaseRelayChannel(sessionId, channel);
@@ -1576,7 +1586,7 @@ public sealed partial class SignalingClient : IDisposable
     {
         await _routeIpv4.RefreshAsync().ConfigureAwait(false);
         if (socket != null && socket == _ws)
-            await SendJsonAsync(socket, new { type = "relay_path_request", routeIpv4 = _routeIpv4.Address });
+            await SendJsonAsync(socket, new { type = "relay_path_request", routeIpv4 = _routeIpv4.Address, transportCaps = LocalTransportCaps });
     }
 
     internal async Task<bool> WaitForRelaySwitchCommitAsync(RelayFallbackEventArgs route, CancellationToken ct)

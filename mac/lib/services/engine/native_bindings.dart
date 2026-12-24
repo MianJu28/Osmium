@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:osmium_network/mainland_p2p_monitor.dart';
 
 final class OsmiumMobileClientConfigStruct extends Struct {
   @Int32()
@@ -560,6 +561,7 @@ class NativeBindings {
   }
 
   final DynamicLibrary _lib;
+  late final mainlandP2pMonitor = MainlandP2pMonitor.tryLoad(_lib);
 
   static String _hostSymbol(String name) =>
       '${Platform.isLinux ? 'OsmiumLinux' : 'OsmiumMac'}_$name';
@@ -806,6 +808,9 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int, Pointer<Utf8>, int, int, int)
   configureTransportP2pUpgrade;
   late final int Function(Pointer<Void>) getTransportRoute;
+  late final setTransportRelayPreference = _lib.lookupFunction<
+    Int32 Function(Pointer<Void>, Int32), int Function(Pointer<Void>, int)
+  >('OsmiumMobile_SetTransportRelayPreference');
   late final int Function(
     Pointer<Void>,
     Pointer<Uint8>,

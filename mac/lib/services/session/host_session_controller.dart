@@ -1259,15 +1259,17 @@ class HostSessionController extends ChangeNotifier {
 
       final fallback = Completer<RelayFallbackEvent>();
       final audioFallback = Completer<RelayFallbackEvent>();
-      if (!fileOnly) relaySub = _signaling.relayFallbackStream.listen((event) {
-        if (event.sessionId.toUpperCase() != sid) return;
-        if (tunnelReady && event.channel == 'video') {
-          if (request.encrypted) _acceptLiveRelay(event, transport, token, attempt);
-          return;
-        }
-        final pending = event.channel == 'audio' ? audioFallback : fallback;
-        if (!pending.isCompleted) pending.complete(event);
-      });
+      if (!fileOnly) {
+        relaySub = _signaling.relayFallbackStream.listen((event) {
+          if (event.sessionId.toUpperCase() != sid) return;
+          if (tunnelReady && event.channel == 'video') {
+            if (request.encrypted) _acceptLiveRelay(event, transport, token, attempt);
+            return;
+          }
+          final pending = event.channel == 'audio' ? audioFallback : fallback;
+          if (!pending.isCompleted) pending.complete(event);
+        });
+      }
       final bridge = attempt.waitFor(
         _signaling.bridgeReadyStream,
         (e) =>
@@ -1305,6 +1307,9 @@ class HostSessionController extends ChangeNotifier {
       final route = await bridge;
       retry.cancel();
       if (!attempt.active || route == null) return;
+      if (route.mainlandP2p) {
+        _engine.mainlandP2pMonitor?.configure(transport, route.p2pQualityHint!);
+      }
       _engine.setTransportPunchHint(
         transport: transport,
         punchDelayMs: route.punchDelayMs,
@@ -1453,7 +1458,7 @@ class HostSessionController extends ChangeNotifier {
         viewOnly,
         settings.hostCaptureCursor,
         captureAudio,
-        punched ? 5500 : 12000,
+        _hostAuthTimeoutMs(punched, route, transport),
         capture,
       );
       if (result == 0 &&
@@ -1485,6 +1490,11 @@ class HostSessionController extends ChangeNotifier {
         throw StateError('Host engine unavailable');
       }
       tunnelReady = true;
+      if (punched && request.encrypted && fallback.isCompleted) {
+        final offer = await fallback.future;
+        if (!attempt.active) return;
+        _acceptLiveRelay(offer, transport, token, attempt);
+      }
       final handle = host;
       if (audioSetup != null && audioTransport != null) {
         audioSetup = audioSetup.then((connected) {
@@ -2153,6 +2163,9 @@ class HostSessionController extends ChangeNotifier {
       final route = await bridge;
       retry.cancel();
       if (!rt.active || route == null) return;
+      if (route.mainlandP2p) {
+        _engine.mainlandP2pMonitor?.configure(transport, route.p2pQualityHint!);
+      }
       _engine.setTransportPunchHint(
         transport: transport,
         punchDelayMs: route.punchDelayMs,
@@ -2288,7 +2301,7 @@ class HostSessionController extends ChangeNotifier {
         tag,
         rt.viewOnly,
         true,
-        punched ? 5500 : 12000,
+        _hostAuthTimeoutMs(punched, route, transport),
         capture,
         vdd.displayId,
       );
@@ -2325,6 +2338,11 @@ class HostSessionController extends ChangeNotifier {
         );
       }
       tunnelReady = true;
+      if (punched && request.encrypted && fallback.isCompleted) {
+        final offer = await fallback.future;
+        if (!rt.active) return;
+        _acceptLiveRelay(offer, transport, token, rt);
+      }
 
       final clock = Stopwatch()..start();
       var lastConfirm = -2000;
@@ -2395,6 +2413,11 @@ class HostSessionController extends ChangeNotifier {
       }
       _changed();
     }
+  }
+
+  int _hostAuthTimeoutMs(bool punched, BridgeReadyEvent route, Pointer<Void> transport) {
+    if (!punched) return 12000;
+    return route.mainlandP2p && _engine.getTransportRoute(transport) == 3 ? 1300 : 5500;
   }
 
   void _acceptLiveRelay(RelayFallbackEvent offer, Pointer<Void> transport,
@@ -2691,7 +2714,11 @@ class _HostRelay {
         if (socketBound) return true;
         if (closed()) return false;
         if (!_bound &&
-            !engine.enableRelay(transport: transport, sessionToken16: token)) {
+            !engine.enableRelay(
+              transport: transport,
+              sessionToken16: token,
+              label: ws.protocol == 'WSS' ? 'wss-relay' : 'https-relay',
+            )) {
           return false;
         }
         _bound = true;

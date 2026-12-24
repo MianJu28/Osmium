@@ -556,6 +556,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
 
                 aesKey ??= DeriveSessionAesKey(hostEcdh, clientPubBytes, sessionToken);
+                ConfigureMainlandP2p(transport, bridge);
                 NativeMethods.Osmium_SetTransportPunchHint(transport, bridge.PunchDelayMs, bridge.SamePublicNetwork ? 1 : 0);
 
                 int transportRoute = 0;
@@ -657,7 +658,12 @@ public sealed partial class P2PCoordinator : IDisposable
                 NativeMethods.Osmium_SetTransportKcpEnabled(transport,
                     (bridge.KcpEnabled && transportRoute != 4 && GetEffectiveKcpAllowed()) ? 1 : 0);
 
-                int hostAuthTimeoutMs = transportRoute == 4 ? 12000 : (relayFallbackTcs.Task.IsCompleted ? 2500 : 5500);
+                int hostAuthTimeoutMs = transportRoute switch
+                {
+                    4 => 12000,
+                    3 when bridge.MainlandP2p && _settings.Settings.ConnectionMode == RemoteConnectionMode.Auto => 1300,
+                    _ => relayFallbackTcs.Task.IsCompleted ? 2500 : 5500
+                };
                 int authOk = NativeMethods.Osmium_WaitClientAuthHost(
                     transport, tempTag, emptyFixed, 0, hostAuthTimeoutMs, out var negotiatedProfile);
                 if (authOk == 0 && transportRoute is 2 or 3 && await SwitchToRelayAsync())
@@ -795,7 +801,8 @@ public sealed partial class P2PCoordinator : IDisposable
                     runtime.RelayRecovery = new DirectRelayRecovery(_signaling, _log, args.SessionId,
                         sessionToken,
                         transport, 2, GetEffectiveRelayConnectTimeoutMs(),
-                        hasExistingRelay: () => runtime.Relay?.ConnectionInfo != null);
+                        hasExistingRelay: () => runtime.Relay?.ConnectionInfo != null,
+                        pendingOffer: runtime.Relay == null ? relayFallbackTcs.Task : null);
                 }
                 _extendedDisplays[args.SessionId] = runtime;
                 registeredRuntime = true;
