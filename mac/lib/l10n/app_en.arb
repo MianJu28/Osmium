@@ -609,6 +609,7 @@
   "emailChangeLimit": "Email can only be changed once every 24 hours; please try again later",
   "emailNotLinked": "Not linked",
   "emailVerificationCode": "Email Verification Code",
+  "emailCodeSpamHint": "If the email does not arrive, check your spam or junk folder.",
   "enable2Fa": "Enable 2FA",
   "enableClipboardFilePastingByDefault": "Enable clipboard file pasting by default",
   "enableFixedSecurityCode": "Enable Fixed security code",

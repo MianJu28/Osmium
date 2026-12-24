@@ -714,6 +714,7 @@
   <data name="Acc_ConfirmPasswordPlaceholder" xml:space="preserve"><value>请再次输入密码</value></data>
   <data name="Acc_RowOtp" xml:space="preserve"><value>邮箱验证码</value></data>
   <data name="Acc_OtpPlaceholder" xml:space="preserve"><value>6位数字验证码</value></data>
+  <data name="Acc_EmailCodeSpamHint" xml:space="preserve"><value>若未收到验证码邮件，请检查垃圾箱。</value></data>
   <data name="Acc_SendOtpBtn" xml:space="preserve"><value>获取验证码</value></data>
   <data name="Acc_RowSubmitAction" xml:space="preserve"><value>执行认证</value></data>
   <data name="Acc_SubmitLogin" xml:space="preserve"><value>立即登录</value></data>

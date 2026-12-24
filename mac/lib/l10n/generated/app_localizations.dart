@@ -2265,6 +2265,8 @@ abstract class AppLocalizations {
   /// **'Email Verification Code'**
   String get emailVerificationCode;
 
+  String get emailCodeSpamHint;
+
   /// No description provided for @enable2Fa.
   ///
   /// In en, this message translates to:

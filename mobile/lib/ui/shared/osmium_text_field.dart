@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
+import 'package:osmium_mobile/core/i18n/osmium_l10n.dart';
 
 class OsmiumTextField extends StatelessWidget {
   const OsmiumTextField({
@@ -111,6 +112,23 @@ class OsmiumTextField extends StatelessWidget {
             child: child,
           ),
         ),
+      ),
+    );
+  }
+}
+
+class EmailCodeHint extends StatelessWidget {
+  const EmailCodeHint({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MiuixTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: MiuixText(
+        context.l10n.emailCodeSpamHint,
+        style: theme.textStyles.body2,
+        color: theme.colors.onSurfaceVariantSummary,
       ),
     );
   }

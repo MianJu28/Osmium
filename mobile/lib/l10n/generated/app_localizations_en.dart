@@ -1960,6 +1960,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get emailCode => 'Email code';
 
   @override
+  String get emailCodeSpamHint =>
+      'If the email does not arrive, check your spam or junk folder.';
+
+  @override
   String get signInPassword8128Characters =>
       'Sign-in password (8-128 characters)';
 

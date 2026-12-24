@@ -1910,6 +1910,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get emailCode => '邮箱验证码';
 
   @override
+  String get emailCodeSpamHint => '若未收到验证码邮件，请检查垃圾箱。';
+
+  @override
   String get signInPassword8128Characters => '登录密码（8-128位）';
 
   @override

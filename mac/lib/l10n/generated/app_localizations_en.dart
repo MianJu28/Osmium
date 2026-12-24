@@ -1258,6 +1258,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get emailVerificationCode => 'Email Verification Code';
 
   @override
+  String get emailCodeSpamHint =>
+      'If the email does not arrive, check your spam or junk folder.';
+
+  @override
   String get enable2Fa => 'Enable 2FA';
 
   @override

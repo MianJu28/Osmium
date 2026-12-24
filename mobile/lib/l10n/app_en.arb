@@ -617,6 +617,7 @@
   "setSignInPassword": "Set sign-in password",
   "confirmEmail": "Confirm email",
   "emailCode": "Email code",
+  "emailCodeSpamHint": "If the email does not arrive, check your spam or junk folder.",
   "signInPassword8128Characters": "Sign-in password (8-128 characters)",
   "confirmSignInPassword": "Confirm sign-in password",
   "exit": "Exit",

@@ -371,6 +371,7 @@
   "emailChangeLimit": "邮箱每24小时最多更换一次，请稍后再试",
   "emailNotLinked": "未绑定邮箱",
   "emailVerificationCode": "邮箱验证码",
+  "emailCodeSpamHint": "若未收到验证码邮件，请检查垃圾箱。",
   "enable2Fa": "开启2FA",
   "enableClipboardFilePastingByDefault": "默认开启剪贴板文件粘贴",
   "enableFixedSecurityCode": "启用固定安全代码",

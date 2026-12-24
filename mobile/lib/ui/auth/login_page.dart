@@ -1118,6 +1118,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                               ),
                                             ),
                                           ),
+                                          const EmailCodeHint(),
                                         ],
                                       ],
                                     ),
@@ -1819,6 +1820,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   ),
                 ],
               ),
+              const EmailCodeHint(),
               if (!isLoginAction) ...[
                 const SizedBox(height: 10),
                 OsmiumTextField(
