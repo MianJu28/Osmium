@@ -709,6 +709,7 @@ namespace osmium::mobile
         std::vector<sockaddr_in> responsiveServers;
         bool ipChangedReply = false;
         bool portChangedReply = false;
+        bool remapped = false;
 
         auto ensureResolved = [&](size_t idx) -> bool
         {
@@ -839,6 +840,7 @@ namespace osmium::mobile
                 {
                     if (prev.serverIp == ob.serverIp && prev.serverPort == ob.serverPort)
                     {
+                        remapped |= prev.mappedIp != ob.mappedIp || prev.mappedPort != ob.mappedPort;
                         seenServer = true;
                         break;
                     }
@@ -990,6 +992,7 @@ namespace osmium::mobile
             }
 
             m_LocalNat = natpunch::ClassifyNat(natObs, extraBindPort, m_LocalPort4, extraLocalPort);
+            m_LocalNat.remapped |= remapped;
             if (m_LocalNat.kind == natpunch::NatKind::Cone)
             {
                 if (ipChangedReply) m_LocalNat.filtering = natpunch::NatFiltering::FullCone;
@@ -1445,7 +1448,12 @@ namespace osmium::mobile
         const uint16_t effectivePeerBase = peerNatPort != 0 ? peerNatPort : peerSrflxPort;
         const uint16_t effectivePeerAlt =
             (peerSrflxPort != 0 && peerSrflxPort != effectivePeerBase) ? peerSrflxPort : 0;
-        const natpunch::PunchBudgetProfile budgetProfile = natpunch::GetEffectivePunchProfile(tStart);
+        const auto network = likelySameLan || m_BackgroundProbe
+            ? natpunch::MainlandProfile{} : m_P2pQuality.Profile();
+        const auto budgetProfile = network.Budget(natpunch::GetEffectivePunchProfile(tStart), m_LocalNat, peerNat);
+        const auto confirmationMs = [&](int tier, uint64_t elapsed) {
+            return network.ConfirmationMs(tier, elapsed, m_LocalNat, peerNat);
+        };
         natpunch::PunchPlan plan;
         if (peerPublicIp != 0)
         {
@@ -1573,7 +1581,7 @@ namespace osmium::mobile
                 RawSendTo(bestSock, bestPeer, bestPeerLen, punchNomPkt, sizeof(punchNomPkt));
             }
             const uint64_t confirmationLimit = probeDeadline + natpunch::kMaxWanNominationGraceMs;
-            ackGraceDeadline = (std::min)(nowMs + natpunch::NominationGraceMs(bestTier, nowMs - tStart),
+            ackGraceDeadline = (std::min)(nowMs + confirmationMs(bestTier, nowMs - tStart),
                                           confirmationLimit);
             if (bestTier != 1) deadline = (std::max)(deadline, ackGraceDeadline);
         };
@@ -2112,7 +2120,7 @@ namespace osmium::mobile
                                 {
                                     const uint64_t confirmationLimit = probeDeadline + natpunch::kMaxWanNominationGraceMs;
                                     const uint64_t responseDeadline = (std::min)(
-                                        rxNow + natpunch::NominationGraceMs(bestTier, rxNow - tStart), confirmationLimit);
+                                        rxNow + confirmationMs(bestTier, rxNow - tStart), confirmationLimit);
                                     deadline = (std::max)(deadline, responseDeadline);
                                 }
                             }
@@ -2466,16 +2474,42 @@ namespace osmium::mobile
         m_RecentReceivedSamples.store(0, std::memory_order_relaxed);
         m_RecentLossSampleMs.store(0, std::memory_order_relaxed);
         m_RttMs.store(0, std::memory_order_relaxed);
+        m_P2pQuality.Reset();
         m_MediaPathChangedAtUs = NowMicros();
         m_RelayMode.store(route == static_cast<int32_t>(TransportRoute::CloudRelay), std::memory_order_release);
         m_Route.store(route, std::memory_order_release);
     }
 
-    bool MobileTransport::RecordPongRtt(uint64_t sentAtUs, uint64_t receivedAtUs)
+    relaypath::P2pFailure MobileTransport::MainlandP2pFailure() const
+    {
+        if (GetRoute() != static_cast<int32_t>(TransportRoute::P2pIPv4) ||
+            !m_AutomaticRelayFallback.load(std::memory_order_acquire) || !IsEncryptionEnabled() ||
+            (GetPeerCaps() & proto::kPeerCapDirectRecovery) == 0) return relaypath::P2pFailure::None;
+        return m_P2pQuality.Failure();
+    }
+
+    void MobileTransport::RecordVideoPing(uint64_t sentUs, uint64_t videoMs)
+    {
+        if (!m_P2pQuality.Enabled()) return;
+        std::lock_guard<std::mutex> lock(m_RecvCryptoMutex);
+        if (sentUs < m_MediaPathChangedAtUs || GetRoute() != static_cast<int32_t>(TransportRoute::P2pIPv4) ||
+            !m_AutomaticRelayFallback.load(std::memory_order_acquire) || !IsEncryptionEnabled() ||
+            (GetPeerCaps() & proto::kPeerCapDirectRecovery) == 0)
+        {
+            m_P2pQuality.Reset();
+            return;
+        }
+        m_P2pQuality.Ping(sentUs, NowMillis(), m_RecvPacketCount.load(std::memory_order_relaxed),
+            m_LostPacketCount.load(std::memory_order_relaxed), videoMs, m_FirstRecvSeq, m_MaxRecvSeq, m_RecvWindowMask);
+    }
+
+    bool MobileTransport::RecordPongRtt(uint64_t sentAtUs, uint64_t receivedAtUs, uint8_t flags, uint16_t progress)
     {
         std::lock_guard<std::mutex> lock(m_RecvCryptoMutex);
         if (sentAtUs < m_MediaPathChangedAtUs || receivedAtUs < sentAtUs) return false;
-        RecordRttMs(static_cast<uint32_t>(std::clamp<uint64_t>((receivedAtUs - sentAtUs) / 1000, 1, 65535)));
+        const auto rtt = static_cast<uint32_t>(std::clamp<uint64_t>((receivedAtUs - sentAtUs) / 1000, 1, 65535));
+        RecordRttMs(rtt);
+        m_P2pQuality.Pong(sentAtUs, rtt, flags, progress);
         return true;
     }
 

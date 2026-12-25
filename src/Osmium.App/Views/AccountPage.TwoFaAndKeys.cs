@@ -730,12 +730,7 @@ public sealed partial class AccountPage : Page
         step0Panel.Children.Add(step0Desc);
         step0Panel.Children.Add(confirmEmailBox);
 
-        var otpBox = new TextBox
-        {
-            Header = LocalizationService.GetString("Acc_RowOtp"),
-            PlaceholderText = LocalizationService.GetString("Acc_OtpPlaceholder"),
-            MaxLength = 6
-        };
+        var otpBox = CreateEmailCodeBox(maxLength: 6);
         var resendBtn = new Button
         {
             Content = LocalizationService.GetString("Acc_WizardResendBtn"),

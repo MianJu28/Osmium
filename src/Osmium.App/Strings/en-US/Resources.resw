@@ -714,6 +714,7 @@
   <data name="Acc_ConfirmPasswordPlaceholder" xml:space="preserve"><value>Re-enter password</value></data>
   <data name="Acc_RowOtp" xml:space="preserve"><value>Email Verification Code</value></data>
   <data name="Acc_OtpPlaceholder" xml:space="preserve"><value>6-digit verification code</value></data>
+  <data name="Acc_EmailCodeSpamHint" xml:space="preserve"><value>If the email does not arrive, check your spam or junk folder.</value></data>
   <data name="Acc_SendOtpBtn" xml:space="preserve"><value>Send Code</value></data>
   <data name="Acc_RowSubmitAction" xml:space="preserve"><value>Submit</value></data>
   <data name="Acc_SubmitLogin" xml:space="preserve"><value>Sign In Now</value></data>
@@ -1699,6 +1700,9 @@
   <data name="FastUpdate_Retry" xml:space="preserve"><value>Retry</value></data>
   <data name="FastUpdate_ServiceRestartFailed" xml:space="preserve"><value>Could not start the service. Retry or repair with the full installer.</value></data>
   <data name="FastUpdate_Failed" xml:space="preserve"><value>Update incomplete. Error code {0}</value></data>
+  <data name="FastUpdate_Busy" xml:space="preserve"><value>The device is busy. Try again when it is idle.</value></data>
+  <data name="FastUpdate_InstallNow" xml:space="preserve"><value>Update now</value></data>
+  <data name="FastUpdate_Help" xml:space="preserve"><value>Osmium.Updater.exe [--launch] [--startup] [--quiet]&#10;Recover an interrupted update and start Osmium. The main app starts updates and installation.</value></data>
   <data name="Peer_RemoteUpdate" xml:space="preserve"><value>Update remotely</value></data>
   <data name="Peer_RemoteUpdateConfirm" xml:space="preserve"><value>Check for and install the latest available version on {0}? The device will go offline during the update.</value></data>
   <data name="Peer_RemoteUpdateStarted" xml:space="preserve"><value>The device has started updating.</value></data>

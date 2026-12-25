@@ -785,6 +785,10 @@ class _AccountAuthState extends ConsumerState<AccountAuthView> {
           title: context.l10n.emailVerificationCode,
           trailing: _field(_code, placeholder: context.l10n.option6DigitVerificationCode),
         ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          child: OsmiumText(context.l10n.emailCodeSpamHint, style: accountLabel(context)),
+        ),
       ];
       primary = context.l10n.continueLabel;
       last = false;

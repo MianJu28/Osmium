@@ -140,7 +140,8 @@ public static class Program
 
             startApp:
             var startupUpdate = StartupWindowsUpdate.Check(LaunchedAtStartup,
-                args?.Contains("--skip-update", StringComparer.OrdinalIgnoreCase) == true);
+                args?.Contains("--skip-update", StringComparer.OrdinalIgnoreCase) == true,
+                args?.Contains("--update-failed", StringComparer.OrdinalIgnoreCase) == true);
             StartupUpdateChecked = startupUpdate != StartupUpdateResult.Legacy;
             if (startupUpdate == StartupUpdateResult.RecoveryFailed)
             {

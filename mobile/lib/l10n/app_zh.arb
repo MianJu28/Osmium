@@ -615,6 +615,7 @@
   "setSignInPassword": "设置登录密码",
   "confirmEmail": "确认邮箱",
   "emailCode": "邮箱验证码",
+  "emailCodeSpamHint": "若未收到验证码邮件，请检查垃圾箱。",
   "signInPassword8128Characters": "登录密码（8-128位）",
   "confirmSignInPassword": "确认登录密码",
   "exit": "退出",

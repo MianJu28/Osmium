@@ -1674,6 +1674,7 @@ class _AccountManagePageState extends ConsumerState<AccountManagePage> {
                 ),
               ],
             ),
+            const EmailCodeHint(),
             OsmiumAnimatedReveal(
               visible: _emailError != null,
               child: Padding(
@@ -1779,6 +1780,7 @@ class _AccountManagePageState extends ConsumerState<AccountManagePage> {
                 ),
               ],
             ),
+            const EmailCodeHint(),
             const SizedBox(height: 12),
             OsmiumTextField(
               cornerRadius: OsmiumFieldDefaults.cornerRadius,
@@ -2215,6 +2217,7 @@ class _AccountManagePageState extends ConsumerState<AccountManagePage> {
                 ),
               ],
             ),
+            const EmailCodeHint(),
             OsmiumAnimatedReveal(
               visible: _createKeyError != null,
               child: Padding(
@@ -2460,6 +2463,7 @@ class _AccountManagePageState extends ConsumerState<AccountManagePage> {
                 ),
               ],
             ),
+            const EmailCodeHint(),
             OsmiumAnimatedReveal(
               visible: _recEmailError != null,
               child: Padding(

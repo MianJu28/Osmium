@@ -948,6 +948,13 @@ public sealed partial class P2PCoordinator : IDisposable
         return !s.AdvancedSettingsUnlocked || s.AdvRelayAutoUpgradeP2p;
     }
 
+    private void ConfigureMainlandP2p(IntPtr transport, BridgeReadyEventArgs bridge)
+    {
+        if (bridge.P2pQualityHint is not int hint) return;
+        try { NativeMethods.Osmium_ConfigureMainlandP2p(transport, hint); }
+        catch (EntryPointNotFoundException) { _log.Warn("Mainland P2P monitoring unavailable"); }
+    }
+
     public void SetAutomaticRelayFallback(bool enabled)
     {
         lock (_clientLock)
@@ -1430,7 +1437,9 @@ public sealed partial class P2PCoordinator : IDisposable
                     sameAccountConnect,
                     viewOnly,
                     relayOnly,
-                    fileTransferOnly);
+                    fileTransferOnly,
+                    fastP2pRecovery: !fileTransferOnly && !relayOnly &&
+                        connectionMode == RemoteConnectionMode.Auto && _settings.Settings.AutomaticRelayFallback);
                 pendingCancellation = ct.Register(() =>
                     ReportClientSessionFailure(sessionId, "Client canceled connection", pendingOnly: true));
 
@@ -1748,6 +1757,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
                 NativeMethods.Osmium_SetTransportPunchHint(transport, bridge.PunchDelayMs,
                     bridge.SamePublicNetwork ? 1 : 0);
+                if (automaticVideoRecovery && !fileTransferOnly) ConfigureMainlandP2p(transport, bridge);
                 // "Direct only" also refuses the peer's punch-dependent endpoints, otherwise
                 // ConnectPeerP2P would still punch through the NAT.
                 string peerCandidatesJson = bridge.CandidatesJson;
@@ -1851,6 +1861,9 @@ public sealed partial class P2PCoordinator : IDisposable
                     ReportStage(label, wait.DeadlineMs);
                 }
 
+                bool FastP2pAuth() => bridge.MainlandP2p && automaticVideoRecovery && relayFallbackAllowed &&
+                    _settings.Settings.AutomaticRelayFallback && transportRoute == 3;
+
                 async Task<bool> SwitchToCloudRelayAsync()
                 {
                     if (NetworkChanged()) return false;
@@ -1862,7 +1875,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     try
                     {
                         if (!relayFallbackTcs.Task.IsCompleted)
-                            await _signaling.SendRelayFallbackAsync(sessionId, ct: ct);
+                            await _signaling.SendRelayFallbackAsync(sessionId, "video", FastP2pAuth(), ct);
                         allocation = await _signaling.WaitForRelayAllocationAsync(
                             relayFallbackTcs.Task, sessionId, "video", ct, ReportRelayWait);
                     }
@@ -1972,9 +1985,12 @@ public sealed partial class P2PCoordinator : IDisposable
                 int authRes;
                 try
                 {
-                    int authTimeoutMs = transportRoute == 4
-                        ? 10000
-                        : (relayFallbackTcs.Task.IsCompleted ? 2500 : 5000);
+                    int authTimeoutMs = transportRoute switch
+                    {
+                        4 => 10000,
+                        3 when FastP2pAuth() => 1100,
+                        _ => relayFallbackTcs.Task.IsCompleted ? 2500 : 5000
+                    };
                     authRes = await Task.Run(
                         () => NativeMethods.Osmium_AuthenticateClient(transport, authTag, in clientCfg, authTimeoutMs),
                         ct);

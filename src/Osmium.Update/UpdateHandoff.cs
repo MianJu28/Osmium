@@ -6,6 +6,11 @@ public sealed record PendingUpdate(string Origin, UpdateEnvelope Envelope);
 
 public static class UpdateHandoff
 {
+    public const byte Ready = 1;
+    public const byte Accepted = 2;
+    public const byte Confirmed = 3;
+    public static string PipeName(Guid id) => $"Osmium.Updater.{id:N}";
+
     public static string PendingPath(string state) => Path.Combine(state, "pending.json");
     public static string LockPath(string state) => Path.Combine(state, "apply.lock");
     public static string PackageDirectory(string state, WindowsRelease release) => Path.Combine(state, "packages", release.Index.Sha256);

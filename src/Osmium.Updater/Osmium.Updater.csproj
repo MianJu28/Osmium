@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <OutputType>WinExe</OutputType>
-    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
     <StartupObject>Osmium.Updater.Program</StartupObject>
     <ApplicationIcon>..\..\assets\osmium.ico</ApplicationIcon>
     <Version>1.4.1.0</Version>
@@ -15,7 +14,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Osmium.Update\Osmium.Update.csproj" />
-    <Resource Include="..\..\assets\osmium_logo.png" Link="Assets\osmium_logo.png" />
     <EmbeddedResource Include="..\Osmium.App\Strings\zh-CN\Resources.resw" LogicalName="Osmium.Updater.Strings.zh-CN" />
     <EmbeddedResource Include="..\Osmium.App\Strings\en-US\Resources.resw" LogicalName="Osmium.Updater.Strings.en-US" />
   </ItemGroup>

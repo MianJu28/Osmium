@@ -653,6 +653,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     aesKey ??= DeriveSessionAesKey(hostEcdh, clientPubBytes, sessionToken);
 
                     NativeMethods.Osmium_SetNatPunchConservative(_settings.Settings.ConservativeNatPunch ? 1 : 0);
+                    ConfigureMainlandP2p(transport, bridge);
                     NativeMethods.Osmium_SetTransportPunchHint(transport, bridge.PunchDelayMs,
                         bridge.SamePublicNetwork ? 1 : 0);
                     if (audioTransport != IntPtr.Zero)
@@ -1014,9 +1015,12 @@ public sealed partial class P2PCoordinator : IDisposable
                     bool effectiveKcp = !args.FileTransferOnly && bridge.KcpEnabled && transportRoute != 4 && GetEffectiveKcpAllowed();
                     NativeMethods.Osmium_SetTransportKcpEnabled(transport, effectiveKcp ? 1 : 0);
 
-                    int hostAuthTimeoutMs = transportRoute == 4
-                        ? 12000
-                        : (relayFallbackTcs.Task.IsCompleted ? 2500 : 5500);
+                    int hostAuthTimeoutMs = transportRoute switch
+                    {
+                        4 => 12000,
+                        3 when bridge.MainlandP2p && hostRelayAllowed => 1300,
+                        _ => relayFallbackTcs.Task.IsCompleted ? 2500 : 5500
+                    };
                     lifetime.ThrowIfCancellationRequested();
                     int authOk = NativeMethods.Osmium_WaitClientAuthHost(
                         transport,
@@ -1319,7 +1323,8 @@ public sealed partial class P2PCoordinator : IDisposable
                         ? new DirectRelayRecovery(_signaling, _log, args.SessionId,
                             sessionToken,
                             transport, 2, GetEffectiveRelayConnectTimeoutMs(),
-                            hasExistingRelay: () => hostRelay?.ConnectionInfo != null)
+                            hasExistingRelay: () => hostRelay?.ConnectionInfo != null,
+                            pendingOffer: hostRelay == null ? relayFallbackTcs.Task : null)
                         : null;
                     _activeHostHandle = hostHandle;
                     _hostCallbacks = startingCallbacks;

@@ -3236,6 +3236,8 @@ abstract class AppLocalizations {
   /// **'Email code'**
   String get emailCode;
 
+  String get emailCodeSpamHint;
+
   /// No description provided for @signInPassword8128Characters.
   ///
   /// In en, this message translates to:

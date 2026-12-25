@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.WebSockets;
 
 namespace Osmium.Core.Network;
 
@@ -29,6 +30,7 @@ internal sealed class HttpsRelayChannel : IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _writer = new(1);
     private readonly byte[] _prefix = new byte[4];
+    private ClientWebSocket? _socket;
     private HttpMessageInvoker? _http;
     private HttpResponseMessage? _response;
     private Stream? _input;
@@ -39,13 +41,14 @@ internal sealed class HttpsRelayChannel : IDisposable
     private int _remaining;
     private RelayMessageType _type;
 
-    internal bool Open => Volatile.Read(ref _closed) == 0 && _output != null;
-    internal string Protocol => _http3 != null ? "HTTP/3" :
+    internal bool Open => Volatile.Read(ref _closed) == 0 &&
+        (_socket?.State == WebSocketState.Open || _output != null);
+    internal string Protocol => _socket != null ? "WSS" : _http3 != null ? "HTTP/3" :
         _response?.Version.Major == 2 ? "HTTP/2" : "HTTP/1.1";
     internal bool RemoteClosed { get; private set; }
-    internal HttpStatusCode HttpStatusCode => _response?.StatusCode ?? 0;
+    internal HttpStatusCode HttpStatusCode => _socket?.HttpStatusCode ?? _response?.StatusCode ?? 0;
     internal IReadOnlyDictionary<string, IEnumerable<string>>? HttpResponseHeaders =>
-        _response?.Headers.Where(h => !h.Key.Equals("X-Osmium-Channel", StringComparison.OrdinalIgnoreCase))
+        _socket?.HttpResponseHeaders ?? _response?.Headers.Where(h => !h.Key.Equals("X-Osmium-Channel", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(h => h.Key, h => h.Value, StringComparer.OrdinalIgnoreCase);
 
     private static HttpRequestMessage Request(Uri uri, HttpMethod method) => new(method, uri)
@@ -57,8 +60,14 @@ internal sealed class HttpsRelayChannel : IDisposable
     internal async Task ConnectAsync(Uri uri, SocketsHttpHandler handler, string? ticket, CancellationToken ct, IPAddress? address = null)
     {
         _http = new HttpMessageInvoker(handler);
-        if (uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || string.IsNullOrEmpty(ticket))
-            throw new InvalidDataException("Invalid HTTPS relay destination.");
+        if (uri.Scheme is not ("https" or "wss") || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 ||
+            uri.AbsolutePath is not ("/relay" or "/relay-audio") || ticket is not { Length: 64 } || !ticket.All(char.IsAsciiHexDigit))
+            throw new InvalidDataException("Invalid relay destination.");
+        if (uri.Scheme == "wss")
+        {
+            await ConnectSocketAsync(uri, ticket, ct).ConfigureAwait(false);
+            return;
+        }
         _http3 = await BundledHttp3.TryOpenAsync(uri, address, "", ticket, ct);
         if (_http3 != null)
         {
@@ -81,6 +90,18 @@ internal sealed class HttpsRelayChannel : IDisposable
         _output = await upload.Ready.Task.WaitAsync(ct).ConfigureAwait(false);
         await SendAsync(ReadOnlyMemory<byte>.Empty, RelayMessageType.Binary, ct).ConfigureAwait(false);
         _ = KeepAliveAsync(_lifetime.Token);
+    }
+
+    private async Task ConnectSocketAsync(Uri endpoint, string ticket, CancellationToken ct)
+    {
+        var socket = _socket = new ClientWebSocket();
+        socket.Options.HttpVersion = HttpVersion.Version11;
+        socket.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+        socket.Options.CollectHttpResponseDetails = true;
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(5);
+        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
+        socket.Options.SetRequestHeader("Authorization", $"Bearer {ticket}");
+        await socket.ConnectAsync(endpoint, _http!, ct).ConfigureAwait(false);
     }
 
     private async Task UploadAsync(Uri uri, string key, Upload upload, CancellationToken token)
@@ -126,10 +147,17 @@ internal sealed class HttpsRelayChannel : IDisposable
     {
         if (data.Length > 131072) throw new InvalidDataException("Relay frame too large.");
         await _writer.WaitAsync(ct).ConfigureAwait(false);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(data.Length + 4);
+        byte[]? buffer = null;
         try
         {
             if (!Open) throw new IOException("Relay closed.");
+            if (_socket != null)
+            {
+                var kind = type == RelayMessageType.Binary ? WebSocketMessageType.Binary : WebSocketMessageType.Text;
+                await _socket.SendAsync(data, kind, true, ct).ConfigureAwait(false);
+                return;
+            }
+            buffer = ArrayPool<byte>.Shared.Rent(data.Length + 4);
             BinaryPrimitives.WriteInt32BigEndian(buffer, type == RelayMessageType.Binary ? data.Length : -data.Length);
             data.CopyTo(buffer.AsMemory(4));
             await _output!.WriteAsync(buffer.AsMemory(0, data.Length + 4), ct).ConfigureAwait(false);
@@ -138,7 +166,7 @@ internal sealed class HttpsRelayChannel : IDisposable
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            if (buffer != null) ArrayPool<byte>.Shared.Return(buffer);
             _writer.Release();
         }
     }
@@ -146,6 +174,18 @@ internal sealed class HttpsRelayChannel : IDisposable
     internal async ValueTask<RelayRead> ReceiveAsync(Memory<byte> data, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        if (_socket != null)
+        {
+            var result = await _socket.ReceiveAsync(data, timeout.Token).ConfigureAwait(false);
+            var kind = result.MessageType switch
+            {
+                WebSocketMessageType.Binary => RelayMessageType.Binary,
+                WebSocketMessageType.Text => RelayMessageType.Text,
+                _ => RelayMessageType.Close
+            };
+            RemoteClosed = kind == RelayMessageType.Close;
+            return new RelayRead(result.Count, kind, result.EndOfMessage);
+        }
         timeout.CancelAfter(TimeSpan.FromSeconds(16));
         while (_remaining == 0)
         {
@@ -173,6 +213,7 @@ internal sealed class HttpsRelayChannel : IDisposable
         if (Interlocked.Exchange(ref _closed, 1) == 0)
         {
             _lifetime.Cancel();
+            _socket?.Abort();
             _http3?.Dispose();
             _response?.Dispose();
         }
@@ -181,6 +222,7 @@ internal sealed class HttpsRelayChannel : IDisposable
     public void Dispose()
     {
         Abort();
+        _socket?.Dispose();
         _http?.Dispose();
         _lifetime.Dispose();
     }

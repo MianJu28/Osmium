@@ -359,6 +359,7 @@ OSMIUM_API int32_t Osmium_SetTransportRelayPreference(void* transport, int32_t e
 OSMIUM_API int32_t Osmium_GetDirectRecoveryState(void* transport);
 
 
+OSMIUM_API void Osmium_ConfigureMainlandP2p(void* transport, int32_t hint);
 OSMIUM_API void Osmium_SetTransportPunchHint(
     void* transport, int32_t punchDelayMs, int32_t samePublicNetwork);
 

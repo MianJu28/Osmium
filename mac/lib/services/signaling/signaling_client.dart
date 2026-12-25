@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:osmium_network/https_channel.dart';
+import 'package:osmium_network/mainland_p2p_monitor.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:osmium_network/relay_probe.dart';
 import 'package:osmium_network/route_ipv4.dart';
@@ -76,6 +77,7 @@ class BridgeReadyEvent {
     this.kcpEnabled = false,
     this.separateAudioNegotiated = false,
     this.samePublicNetwork = false,
+    this.p2pQualityHint,
     this.punchDelayMs = 0,
   });
 
@@ -92,6 +94,9 @@ class BridgeReadyEvent {
   final bool kcpEnabled;
   final bool separateAudioNegotiated;
   final bool samePublicNetwork;
+  final int? p2pQualityHint;
+  bool get mainlandP2p => p2pQualityHint != null &&
+      p2pQualityHint != MainlandP2pMonitor.unclassified;
   final int punchDelayMs;
 }
 
@@ -385,6 +390,7 @@ class SignalingClient {
   static const _relayTransportCaps = [
     'kcp-v1',
     'community-relay-v2',
+    'community-relay-wss-v1',
     'community-relay-queue',
     'community-relay-quality-v1',
     'community-relay-path-v1',
@@ -532,6 +538,8 @@ class SignalingClient {
       .map((event) => event.$2);
   Stream<bool> get accountAuthStatusStream => _accountAuthCtrl.stream;
   Stream<String> get accountRevokedStream => _accountRevokedCtrl.stream;
+  bool get canRequestRelay => _registered && _state == SignalingConnectionState.connected &&
+      (_windowSend != null || _ws?.readyState == HttpsChannel.open);
   bool get isAccountAuthenticated => _registered && _accountAuthenticated;
   Stream<ConnectChallengeEvent> get challengeStream => _challengeCtrl.stream;
   Stream<String> get authVerifiedStream => _authVerifiedCtrl.stream;
@@ -1054,7 +1062,7 @@ class SignalingClient {
     final ws = _ws;
     unawaited(_routeIpv4.refresh().then((_) {
       if (ws != null && identical(_ws, ws) && _registered) {
-        sendJson({'type': 'relay_path_request'});
+        sendJson({'type': 'relay_path_request', 'transportCaps': _relayTransportCaps});
       }
     }));
   }
@@ -1313,6 +1321,7 @@ class SignalingClient {
                 root['transportCaps'] is List &&
                 (root['transportCaps'] as List).contains('audio-sep-v2'),
             samePublicNetwork: root['samePublicNetwork'] == true,
+            p2pQualityHint: MainlandP2pMonitor.hintFromBridge(root),
             punchDelayMs: ((root['punchDelayMs'] as num?)?.toInt() ?? 0)
                 .clamp(0, 300),
           ),
@@ -1581,6 +1590,7 @@ class SignalingClient {
     required bool sameAccountConnect,
     required bool viewOnly,
     bool relayOnly = false,
+    bool fastP2pRecovery = false,
     bool extendedDisplay = false,
     bool fileTransferOnly = false,
     Map<String, dynamic>? extendedDisplaySpec,
@@ -1602,6 +1612,7 @@ class SignalingClient {
           : const {'audioMuxOnly': true},
       'enableEncryption': enableEncryption,
       if (relayOnly) 'relayOnly': true,
+      if (fastP2pRecovery) 'fastP2pRecovery': true,
       'ltoken': ltoken.isNotEmpty ? ltoken : _ltoken,
       'sameAccountConnect': sameAccountConnect,
       'viewOnly': viewOnly,
@@ -1933,20 +1944,24 @@ class SignalingClient {
     });
   }
 
-  void sendRelayFallback({
+  bool sendRelayFallback({
     required String sessionId,
     String channel = 'video',
+    bool qualityFallback = false,
   }) {
-    if (!_holdRelayChannel(sessionId, channel)) {
-      _relayFallbackCtrl.add(RelayFallbackEvent(sessionId: sessionId, channel: channel,
-        relayToken: '', relayPath: '', unavailable: true));
-      return;
-    }
-    sendJson({
+    final held = _holdRelayChannel(sessionId, channel);
+    if (held && sendJson({
       'type': 'relay_fallback',
       'sessionId': sessionId,
       'channel': channel,
-    });
+      if (qualityFallback) 'qualityFallback': true,
+    })) {
+      return true;
+    }
+    if (held) _releaseRelayChannel(sessionId, channel);
+    _relayFallbackCtrl.add(RelayFallbackEvent(sessionId: sessionId, channel: channel,
+      relayToken: '', relayPath: '', unavailable: true));
+    return false;
   }
 
   void sendSessionConfirm({required String sessionId}) {

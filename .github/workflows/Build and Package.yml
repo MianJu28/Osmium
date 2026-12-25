@@ -270,6 +270,9 @@ jobs:
                   if ($pe.PEHeaders.CoffHeader.Machine.ToString() -ne $expectedMachine) {
                       throw "Expected $expectedMachine for $relative, got $($pe.PEHeaders.CoffHeader.Machine)"
                   }
+                  if ($relative -eq "updater\Osmium.Updater.exe" -and $pe.PEHeaders.PEHeader.Subsystem -ne [System.Reflection.PortableExecutable.Subsystem]::WindowsCui) {
+                      throw "The Windows updater must be a console application."
+                  }
                   if ($env:TARGET_ARCH -eq "x64") {
                       foreach ($entry in $pe.ReadDebugDirectory()) {
                           if ([int]$entry.Type -ne $extendedDllCharacteristics) { continue }
